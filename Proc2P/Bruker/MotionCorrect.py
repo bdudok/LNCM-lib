@@ -157,6 +157,7 @@ def process_session(settings, item, pre_only, overwrite_previous, overwrite_prep
     :param fast_disk: folder for suite2p scratch files, in a subfolder per session. Default: E:/S2P/<username>/
     '''
     import suite2p  # here, so queueing (the GUI, run) doesn't load suite2p, torch and PreProc
+    import torch
     from tifffile import imwrite
     from Proc2P.Bruker import Bidiphase, PreProc
     settings = with_defaults(settings)
@@ -297,4 +298,4 @@ def process_session(settings, item, pre_only, overwrite_previous, overwrite_prep
                   s.procpath / f'{prefix}_registered_{s.channelnames[1]}.bin')
     if 'E:' in fast_disk:
         shutil.rmtree(fast_disk, ignore_errors=True)
-    return f'{prefix}: motion corrected, bidiphase {offset} px'
+    return f'{prefix}: motion corrected, bidiphase {offset} px, {torch.get_num_threads()} threads'
