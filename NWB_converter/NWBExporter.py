@@ -66,6 +66,21 @@ File layout:
 # version of the file layout and the notes 'Export' record that NWBImagingSession reads. Increase it when either
 # changes; NWBImagingSession reads only files of this version.
 NWB_FORMAT_VERSION = 1
+# frame times within this of a fixed rate (s) are stored as starting_time and rate instead of timestamps
+FRAME_TIME_TOLERANCE = 1e-3
+
+
+def fixed_rate_timing(times):
+    '''{'starting_time', 'rate'} of the line fitted to the times by frame index, if every time is within
+    FRAME_TIME_TOLERANCE of it; otherwise None'''
+    times = numpy.asarray(times, dtype='float64')
+    if len(times) < 2 or times[-1] <= times[0]:
+        return None
+    index = numpy.arange(len(times))
+    interval, start = numpy.polyfit(index, times, 1)
+    if numpy.max(numpy.abs(times - (start + index * interval))) > FRAME_TIME_TOLERANCE:
+        return None
+    return {'starting_time': float(start), 'rate': float(1 / interval)}
 
 
 class VideoStorage(Enum):
@@ -293,21 +308,24 @@ class NWBExporter:
     def add_frame_times(self):
         frame_times = numpy.asarray(self.session.export_frame_times(), dtype='float64')
         self.n_frames = len(frame_times)
-        # per-frame series store a link to these timestamps instead of a copy
+        self.frame_time_values = frame_times
+        timing = fixed_rate_timing(frame_times)
         self.frame_times = TimeSeries(
             name='ImagingFrameTimes',
-            description='Index of each imaging frame, with the frame timestamps',
+            description='Index of each imaging frame, with the frame times',
             data=numpy.arange(self.n_frames),
             unit='frame',
-            timestamps=frame_times,
+            **(timing or {'timestamps': frame_times}),
         )
         self.nwbfile.add_acquisition(self.frame_times)
+        # per-frame series: the same starting_time and rate, or a link to the timestamps instead of a copy
+        self.per_frame = timing or {'timestamps': self.frame_times}
         self.nwbfile.add_acquisition(TimeSeries(
             name='ImagingFrameAbsoluteTimes',
             description='Time of each imaging frame from the start of the acquisition',
             data=numpy.asarray(self.session.export_frame_times_absolute(), dtype='float64'),
             unit='s',
-            timestamps=self.frame_times,
+            **self.per_frame,
         ))
 
     def add_fov_image(self):
@@ -331,7 +349,7 @@ class NWBExporter:
                 data=self.wrap_large(movie, level, chunks=(1,) + tuple(movie.shape[1:])),
                 imaging_plane=plane,
                 unit='a.u.',
-                timestamps=self.frame_times,
+                **self.per_frame,
             ))
 
     def get_behavioral_time_series(self):
@@ -349,7 +367,7 @@ class NWBExporter:
             description='Running speed of the animal',
             data=speed,
             unit='cm/s',
-            timestamps=self.frame_times,
+            **self.per_frame,
         )
         smoothed_speed = numpy.asarray(self.session.export_smoothed_speed(), dtype='float64')
         self.check_length(smoothed_speed, 'smoothed speed')
@@ -358,7 +376,7 @@ class NWBExporter:
             description='Smoothed running speed of the animal, used to find mobility periods',
             data=smoothed_speed,
             unit='cm/s',
-            timestamps=self.frame_times,
+            **self.per_frame,
         )
 
     def add_treadmill(self):
@@ -369,14 +387,14 @@ class NWBExporter:
             data = numpy.asarray(data, dtype='float64')
             self.check_length(data, name)
             self.get_behavioral_time_series().create_timeseries(
-                name=name, description=description, data=data, unit=unit, timestamps=self.frame_times)
+                name=name, description=description, data=data, unit=unit, **self.per_frame)
 
     def add_behavior_events(self):
         events = self.session.export_behavior_events()
         if events is None:
             print(f'{self.prefix}: no behavior events')
             return
-        frame_times = self.frame_times.timestamps
+        frame_times = self.frame_time_values
         for name, description in (('licks', 'Licks'), ('rewards', 'Reward deliveries')):
             if not len(events[name]):
                 continue
@@ -410,7 +428,7 @@ class NWBExporter:
         self.nwbfile.add_ogen_site(site)
         # pulses: start at the frame time of the pulse's imaging frame, duration from the table (ms)
         pulses = opto['pulses']
-        frame_times = self.frame_times.timestamps
+        frame_times = self.frame_time_values
         starts = frame_times[pulses['ImgFrame'].values]
         self.add_table_intervals('OptoStim', 'Photostimulation pulses (_StimFrames.xlsx). xlsx_index: voltage '
                                              'recording sample of the pulse; Intensity: relative; Duration: ms',
@@ -424,7 +442,7 @@ class NWBExporter:
             description='True in imaging frames affected by the photostimulation (ImagingSession.opto)',
             data=mask,
             unit='n.a.',
-            timestamps=self.frame_times,
+            **self.per_frame,
         ))
 
     def add_position(self):
@@ -437,7 +455,7 @@ class NWBExporter:
                         f'divided by {CONFIG.default_lap_length:g} cm',
             data=position,
             unit='lap',
-            timestamps=self.frame_times,
+            **self.per_frame,
         )
 
     def add_roi_set(self, roi_set):
@@ -491,7 +509,7 @@ class NWBExporter:
                     data=H5DataIO(data[..., chi], compression='gzip'),
                     rois=rois,
                     unit=trace.get('unit', 'a.u.'),
-                    timestamps=self.frame_times,
+                    **self.per_frame,
                 )
 
     # ephys
@@ -603,15 +621,17 @@ class NWBExporter:
             table.add_event(timestamp=float(t), **{k: v[i] for k, v in columns.items()})
 
     def add_table_intervals(self, name, description, df, starts, stops):
-        '''time intervals table with the DataFrame's columns. Not written if the DataFrame is empty'''
+        '''time intervals table with the DataFrame's columns, rows in ascending start time. Not written if the
+        DataFrame is empty'''
         if not len(df):
             return
         table = self.nwbfile.create_time_intervals(name=name, description=description)
         columns = self.table_columns(df)
         for column in columns:
             table.add_column(name=column, description=column)
-        for i, (t0, t1) in enumerate(zip(starts, stops)):
-            table.add_interval(start_time=float(t0), stop_time=float(t1), **{k: v[i] for k, v in columns.items()})
+        for i in numpy.argsort(numpy.asarray(starts, dtype='float64'), kind='stable'):
+            table.add_interval(start_time=float(starts[i]), stop_time=float(stops[i]),
+                               **{k: v[i] for k, v in columns.items()})
 
     # events
     def add_point_events(self, event_type):

@@ -127,7 +127,7 @@ class NWBImagingSession(ImagingSession):
                 with open(fn(name), 'w') as f:
                     json.dump(contents, f)
 
-            frame_times = nwb.acquisition['ImagingFrameTimes'].timestamps[:]
+            frame_times = nwb.acquisition['ImagingFrameTimes'].get_timestamps()[:]
             absolute_times = nwb.acquisition['ImagingFrameAbsoluteTimes'].data[:]
             numpy.save(fn('_FrameTimes.npy'), numpy.column_stack((frame_times, absolute_times)))
 
@@ -192,7 +192,7 @@ class NWBImagingSession(ImagingSession):
             ops_folder = path / 'suite2p' / 'plane0'
             ops_folder.mkdir(parents=True)
             with open(ops_folder / 'ops_compat.json', 'w') as f:
-                json.dump({'n_frames': len(nwb.acquisition['ImagingFrameTimes'].timestamps),
+                json.dump({'n_frames': len(nwb.acquisition['ImagingFrameTimes'].data),
                            'Ly': image.shape[0], 'Lx': image.shape[1]}, f)
         for roi_set in export['roi_sets']:
             roi_tag = roi_set['tag']

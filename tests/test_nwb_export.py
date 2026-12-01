@@ -17,7 +17,7 @@ from pynwb import NWBHDF5IO, validate
 
 from BaserowAPI.BaserowRequests import GetSessions
 from NWB_converter.ExportImagingSession import ExportImagingSession
-from NWB_converter.NWBExporter import NWB_FORMAT_VERSION, NWBExporter
+from NWB_converter.NWBExporter import FRAME_TIME_TOLERANCE, NWB_FORMAT_VERSION, NWBExporter
 from Proc2P.Analysis.LoadPolys import load_roi_file
 
 PREFIX = 'Dag47_2026-04-22_goal_128'
@@ -125,12 +125,21 @@ def test_notes(nwbfile, session, db_entry):
     assert notes['Export']['format_version'] == NWB_FORMAT_VERSION
 
 
+def assert_frame_timing(series, frame_times):
+    '''per-frame series: the rate of the frame times, or a link to their timestamps (not a copy)'''
+    if frame_times.timestamps is None:
+        assert (series.starting_time, series.rate) == (frame_times.starting_time, frame_times.rate)
+    else:
+        assert series.timestamps.name == '/acquisition/ImagingFrameTimes/timestamps'
+
+
 def test_frame_times(nwbfile, session):
     frame_times = nwbfile.acquisition['ImagingFrameTimes']
-    numpy.testing.assert_array_equal(frame_times.timestamps[:], session.ftimes[:, 0])
+    # a fixed rate is stored if the frame times are within FRAME_TIME_TOLERANCE of it
+    numpy.testing.assert_allclose(frame_times.get_timestamps()[:], session.ftimes[:, 0], rtol=0,
+                                  atol=FRAME_TIME_TOLERANCE)
     speed = nwbfile.processing['behavior']['BehavioralTimeSeries']['speed']
-    # stored as a link to the frame times, not a copy
-    assert speed.timestamps.name == '/acquisition/ImagingFrameTimes/timestamps'
+    assert_frame_timing(speed, frame_times)
     numpy.testing.assert_array_equal(speed.data[:], session.pos.speed)
 
 
@@ -159,7 +168,7 @@ def test_roi_masks_orientation(nwbfile):
 
 def test_position(nwbfile, session):
     position = nwbfile.processing['behavior']['BehavioralTimeSeries']['position']
-    assert position.timestamps.name == '/acquisition/ImagingFrameTimes/timestamps'
+    assert_frame_timing(position, nwbfile.acquisition['ImagingFrameTimes'])
     assert len(position.data) == len(session.ftimes)
     assert numpy.nanmin(position.data[:]) >= 0
     assert numpy.nanmax(position.data[:]) <= 1
@@ -208,7 +217,7 @@ def test_movie_and_video_export(session, tmp_path, monkeypatch):
         acquisition = io.read().acquisition
         for name, movie in zip(['TwoPhotonSeries_Ch1_Red', 'TwoPhotonSeries_Ch2_Green'], movies):
             series = acquisition[name]
-            assert series.timestamps.name == '/acquisition/ImagingFrameTimes/timestamps'
+            assert_frame_timing(series, acquisition['ImagingFrameTimes'])
             numpy.testing.assert_array_equal(series.data[:], movie)
         numpy.testing.assert_array_equal(acquisition['Video'].data[:], numpy.stack(video))
         numpy.testing.assert_array_equal(acquisition['Video'].timestamps[:], video_times)

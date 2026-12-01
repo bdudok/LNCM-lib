@@ -14,7 +14,7 @@ import yaml
 from pynwb import NWBHDF5IO, validate
 
 from NWB_converter.ExportImagingSession import ExportImagingSession
-from NWB_converter.NWBExporter import NWBExporter
+from NWB_converter.NWBExporter import FRAME_TIME_TOLERANCE, NWBExporter
 from NWB_converter.NWBImagingSession import NWBImagingSession
 from Proc2P.Analysis.AnalysisClasses import EventMasks
 from Proc2P.Analysis.ImagingSession import ImagingSession
@@ -80,7 +80,8 @@ def assert_same(a, b):
 @pytest.mark.parametrize('key', list(SESSIONS))
 def test_session(nwb_folder, key):
     a, b = load_pair(nwb_folder, key)
-    assert_same(a.ftimes, b.ftimes)
+    # frame times stored as a fixed rate are within FRAME_TIME_TOLERANCE of the original
+    numpy.testing.assert_allclose(a.ftimes, b.ftimes, rtol=0, atol=FRAME_TIME_TOLERANCE)
     assert a.fps == b.fps
     assert (a.ca.cells, a.ca.frames, a.dualch) == (b.ca.cells, b.ca.frames, b.dualch)
     for name in ('trace', 'rel', 'ntr', 'smtr'):
