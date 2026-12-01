@@ -36,7 +36,7 @@ JOB_TYPES = {
     'Ripples': JobTypeSpec('JobQueue.handlers:ripples', 3),
     'MotionEnergy': JobTypeSpec('Video.MotionEnergy:run_job', 4),
     'RecoveryMotion': JobTypeSpec('Video.RecoveryMotion:run_job', 1),
-    'MotionCorrect': JobTypeSpec('Proc2P.Bruker.MotionCorrect:run_job', 3, on_done='JobQueue.hooks:motion_corrected'),
+    'MotionCorrect': JobTypeSpec('Proc2P.Bruker.MotionCorrect:run_job', 2, on_done='JobQueue.hooks:motion_corrected'),
 }
 
 RUNNER_SYNC_S = 1.0  # runners report to the manager this often
