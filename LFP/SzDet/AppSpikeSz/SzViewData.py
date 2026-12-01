@@ -404,8 +404,10 @@ class SzReviewData:
         return self.plot_t0 + x / self.fs
 
     def save(self):
+        '''save the curated seizures in ascending start time (rows are matched by seizure name when loaded)'''
+        output = self.output_sz.sort_values('Start', kind='stable')
         try:
-            self.output_sz.to_excel(self.get_fn('save'))
+            output.to_excel(self.get_fn('save'))
         except PermissionError:
             print('''Permission error writing the output spreadsheet. Saving to new file, please rename later.''')
-            self.output_sz.to_excel(self.get_fn('save', timestamp=True))
+            output.to_excel(self.get_fn('save', timestamp=True))
