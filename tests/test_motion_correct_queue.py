@@ -14,6 +14,9 @@ def test_motion_correct_run_queues_sessions_and_raises_on_failure(monkeypatch):
             self.submitted.append((job_type, data, label, key))
             return label
 
+        def ensure_runner(self):
+            pass
+
         def job_status(self, ids):
             return [{'job_id': i, 'status': 'failed' if i.endswith('2') else 'done', 'result': i, 'error': 'tb'}
                     for i in ids]
