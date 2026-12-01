@@ -90,6 +90,7 @@ opto:
   description: Photostimulation
   excitation_lambda: null    # nm
   location: null
+  power: null               # W at full intensity; null: no OptogeneticSeries
 
 ripples:
   tags: null                 # ripple tags (_ripples/<tag>.ripples) to export; null: all

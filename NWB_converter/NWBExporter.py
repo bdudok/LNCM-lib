@@ -11,7 +11,7 @@ from hdmf.data_utils import DataChunkIterator
 from pynwb import NWBHDF5IO, NWBFile, TimeSeries, H5DataIO
 from pynwb.behavior import BehavioralTimeSeries
 from pynwb.ecephys import ElectricalSeries
-from pynwb.ogen import OptogeneticStimulusSite
+from pynwb.ogen import OptogeneticSeries, OptogeneticStimulusSite
 from pynwb.file import Subject
 from pynwb.image import ImageSeries, RGBImage, Images
 from pynwb.ophys import Fluorescence, ImageSegmentation, OpticalChannel, TwoPhotonSeries
@@ -44,6 +44,7 @@ File layout:
     processing/ophys/<roi_tag>          Fluorescence, with a RoiResponseSeries named <trace_tag>_<ch> per trace version
     processing/behavior/BehavioralTimeSeries/speed, smoothed_speed, position, belt_position, laps
     processing/optogenetics/StimFrames  bool per imaging frame, True in frames affected by the stimulation
+    acquisition/OptoStimPower           OptogeneticSeries of the pulse light power (W), if opto: power is set
     Tables without rows are not written; notes 'Export' lists the files they came from
     events/licks, rewards               EventsTable with timestamp and frame columns
     events/LFPSpikes_Ch<n>              spike times of LFP channel n, with the columns of the spiketimes file
@@ -433,6 +434,22 @@ class NWBExporter:
         self.add_table_intervals('OptoStim', 'Photostimulation pulses (_StimFrames.xlsx). xlsx_index: voltage '
                                              'recording sample of the pulse; Intensity: relative; Duration: ms',
                                  pulses, starts, starts + pulses['Duration'].values / 1000)
+        power = ocfg.get('power')
+        if power is not None:
+            # light power: Intensity (PWM duty cycle, 0-1) times the power at full intensity, from the pulse start to
+            # its stop, 0 between pulses
+            order = numpy.argsort(starts, kind='stable')
+            on = starts[order]
+            off = on + pulses['Duration'].values[order] / 1000
+            self.nwbfile.add_acquisition(OptogeneticSeries(
+                name='OptoStimPower',
+                description=f'Light power of the photostimulation pulses: Intensity of OptoStim times {power:g} W, '
+                            f'the power at full intensity; 0 between pulses',
+                data=numpy.column_stack([pulses['Intensity'].values[order] * float(power),
+                                         numpy.zeros(len(on))]).ravel(),
+                timestamps=numpy.column_stack([on, off]).ravel(),
+                site=site,
+            ))
         mask = numpy.zeros(self.n_frames, dtype='bool')
         mask[opto['stim_frames']] = True
         if 'optogenetics' not in self.nwbfile.processing:
