@@ -35,8 +35,8 @@ PRESETS = {
     'Calcium': {
         'nonrigid': True,
         # full-height blocks, 16 px wide. 511 instead of 512, because suite2p 1.x fails with a single block along a
-        # dimension (github.com/MouseLand/suite2p/issues/1211). Movies must have more than 511 lines; for 256x48
-        # movies use Voltage.
+        # dimension (github.com/MouseLand/suite2p/issues/1211). process_session reduces it to Ly - 1 for shorter
+        # movies.
         'block_size': [511, 16],
         'batch_size': 500,
     },
@@ -158,7 +158,7 @@ def process_session(settings, item, pre_only, overwrite_previous, overwrite_prep
     '''
     import suite2p  # here, so queueing (the GUI, run) doesn't load suite2p, torch and PreProc
     import torch
-    from tifffile import imwrite
+    from tifffile import TiffFile, imwrite
     from Proc2P.Bruker import Bidiphase, PreProc
     settings = with_defaults(settings)
     username = os.environ.get('USERNAME')
@@ -252,6 +252,15 @@ def process_session(settings, item, pre_only, overwrite_previous, overwrite_prep
     if offset:
         Bidiphase.write_corrected(s.dpath, filelist, standin_path, offset)
         db['data_path'] = [standin_path]
+
+    # suite2p 1.x fails with a single row of nonrigid blocks (github.com/MouseLand/suite2p/issues/1211). Blocks of
+    # at most Ly - 1 lines give two rows.
+    if reg['nonrigid']:
+        with TiffFile(os.path.join(s.dpath, filelist[0])) as tif:
+            Ly = tif.pages[0].shape[0]
+        if reg['block_size'][0] >= Ly:
+            reg['block_size'] = [Ly - 1, reg['block_size'][1]]
+            lprint(None, f'Movie has {Ly} lines, nonrigid block size reduced to {reg["block_size"]}')
 
     # run motion correction
     try:
