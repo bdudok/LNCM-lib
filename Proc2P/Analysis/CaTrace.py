@@ -318,7 +318,6 @@ class Worker(Process):
             t1, t2, frames = int(2.5 * fps), int(25 * fps), len(data)
             if movement is None:
                 movement = numpy.zeros(frames, dtype='bool')
-            smw = numpy.empty(frames)
             bsl = numpy.empty(frames)
             rel = numpy.empty(frames)
             ntr = numpy.empty(frames)
@@ -328,20 +327,23 @@ class Worker(Process):
             # fix outliers in trace:
             this_is_nancell = False
             nan_samples = []
+            ol_set = set(ol_index)
             for t in ol_index:
-                if any([t == 0, t - 1 in ol_index, t + 1 in ol_index, t == frames - 1]):
+                if any([t == 0, t - 1 in ol_set, t + 1 in ol_set, t == frames - 1]):
                     data[t] = numpy.nan
                     nan_samples.append(t)
                 else:
                     data[t] = (data[t - 1] + data[t + 1]) / 2
+            # smw: nanmean of data in a window of t1 frames around each frame, from cumulative sums (all nan: nan)
+            ts = numpy.arange(frames)
+            ti0 = numpy.maximum(0, (ts - t1 * 0.5).astype(int))
+            ti1 = numpy.minimum(frames, (ts + t1 * 0.5).astype(int) + 1)
+            valid = ~numpy.isnan(data)
+            csum = numpy.concatenate(([0], numpy.cumsum(numpy.where(valid, data, 0))))
+            ccount = numpy.concatenate(([0], numpy.cumsum(valid)))
+            with numpy.errstate(invalid='ignore', divide='ignore'):
+                smw = (csum[ti1] - csum[ti0]) / (ccount[ti1] - ccount[ti0])
             # skip cells that are translated to the edge and have zero trace
-            for t in range(frames):
-                ti0 = max(0, int(t - t1 * 0.5))
-                ti1 = min(frames, int(t + t1 * 0.5) + 1)
-                if ti1 > ti0:
-                    smw[t] = numpy.nanmean(data[ti0:ti1])
-                else:
-                    smw[t] = smw[t - 1]
             if numpy.count_nonzero(numpy.isnan(smw)) > len(nan_samples):
                 this_is_nancell = True
             if numpy.nanmax(smw) == 0:
