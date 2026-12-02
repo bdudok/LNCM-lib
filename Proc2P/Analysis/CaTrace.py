@@ -5,6 +5,7 @@ import os
 import json
 import pandas
 import shutil
+from scipy.ndimage import minimum_filter1d
 from Proc2P.Bruker.SyncTools import Sync
 from Proc2P.utils import lprint, gapless, outlier_indices, logger
 from sklearn.preprocessing import StandardScaler
@@ -388,11 +389,13 @@ class Worker(Process):
                         bsltype = 'original'
                 if bsltype in ['original', 'both']:  # both not implemented
                     # the F0 method described in Jia Nat Prot 2011 paper
-                    for t in range(startup + 1, frames):
-                        ti0, ti1 = max(startup, t - t2), min(t, frames)
-                        minv = numpy.nanmin(smw[ti0:ti1])
-                        bsl[t] = minv
+                    # bsl[t]: minimum of smw over the t2 frames before t (from the end of the masked start)
+                    after_startup = numpy.where(numpy.isnan(smw[startup:]), numpy.inf, smw[startup:])
+                    trailing_min = minimum_filter1d(after_startup, t2, mode='constant', cval=numpy.inf,
+                                                    origin=(t2 - 1) // 2)  # window ends at the current frame
+                    bsl[startup + 1:] = trailing_min[:-1]
                     bsl[:startup + 1] = bsl[startup + 1]
+                    bsl[numpy.isinf(bsl)] = numpy.nan  # windows with only nan
                 elif bsltype == 'MonotonicMin':
                     # baseline is the minimum past value of the smoothed raw trace
                     minv = numpy.nan
