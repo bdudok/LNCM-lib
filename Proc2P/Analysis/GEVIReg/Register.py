@@ -10,6 +10,7 @@ from Proc2P.Bruker.LoadMovie import get_raw_movies
 from Proc2P.Bruker import Bidiphase
 from skimage.registration import phase_cross_correlation
 from skimage import transform
+from scipy import fft
 from scipy.signal import bessel, sosfiltfilt
 from tifffile import imwrite
 from numpy.lib.format import open_memmap
@@ -121,7 +122,8 @@ def register(proc_path, prefix, config=None, bidiphase=None):
     if bidiphase:
         lprint(None, f'Correcting bidiphase offset: {bidiphase}')
         for ch in movies:
-            movies[ch] = numpy.array(movies[ch])  # writable copy, the cached raw movie is opened read-only
+            if not movies[ch].flags.writeable:
+                movies[ch] = numpy.array(movies[ch])  # the cached raw movie is opened read-only
             for i in range(len(movies[ch])):
                 movies[ch][i] = Bidiphase.shift(movies[ch][i], bidiphase)
     data = movies[ref_channel]
@@ -163,9 +165,21 @@ def register(proc_path, prefix, config=None, bidiphase=None):
     def norm_img(img, imin, irange):
         return numpy.clip((img - imin) / irange, 0, 1)
 
-    # float32 and clipped in place: the movie can be tens of thousands of frames
-    d = (data - numpy.float32(norm_min)) / numpy.float32(norm_range)
-    numpy.clip(d, 0, 1, out=d)
+    def norm_frames(i0, i1):
+        # normalized frames i0:i1, float32. The movie is normalized in windows instead of as a whole, because a
+        # normalized copy of the whole movie can take more memory than the machine has.
+        d = (data[i0:i1] - numpy.float32(norm_min)) / numpy.float32(norm_range)
+        return numpy.clip(d, 0, 1, out=d)
+
+    def window_avg(i0, i1):
+        # snr-weighted average of the normalized frames i0:i1
+        return numpy.sum(norm_frames(i0, i1) * weights[i0:i1, None, None], axis=0) / numpy.sum(weights[i0:i1])
+
+    def displacement(avg_sample, r_fft, upsample_factor):
+        # phase_cross_correlation(avg_sample, r) (fit ref to target), with the FFT of the reference computed once
+        return phase_cross_correlation(fft.fftn(avg_sample), r_fft, space='fourier',
+                                       upsample_factor=upsample_factor)[0]
+
     r = norm_img(first_ref, norm_min, norm_range)
     # expected displacement of stable frames: the offset of the reference from the raw frames
     ref_offset = numpy.zeros(2)
@@ -180,7 +194,11 @@ def register(proc_path, prefix, config=None, bidiphase=None):
         r = norm_s2pr  # this updates the reference for upcoming steps
 
     # refine reference
-    snr = numpy.nan_to_num(numpy.average(d, axis=(1, 2)) / numpy.std(d, axis=(1, 2)))
+    snr = numpy.empty(n_frames)
+    for i0 in range(0, n_frames, 1000):
+        chunk = norm_frames(i0, i0 + 1000)
+        snr[i0:i0 + len(chunk)] = numpy.average(chunk, axis=(1, 2)) / numpy.std(chunk, axis=(1, 2))
+    snr = numpy.nan_to_num(snr)
     # frames are weighted by snr in the rolling averages. Bad (opto) frames and blank frames are left out: the PMT is
     # off during opto bursts, and the opto frames from sync can miss the edge frames of a burst.
     weights = snr.copy()
@@ -194,14 +212,10 @@ def register(proc_path, prefix, config=None, bidiphase=None):
     n_roll = round(config.rolling_avg_size / 1000 * fps)
     disps = numpy.zeros((len(ref_frames), 2))
     stable_refs = []
+    r_fft = fft.fftn(r)
     for i, f in enumerate(ref_frames):
-        i0 = max(0, f - n_roll)
-        i1 = min(f + n_roll, n_frames)
-        weighted_sample = d[i0:i1] * weights[i0:i1, None, None]
-        avg_sample = numpy.sum(weighted_sample, axis=0) / numpy.sum(weights[i0:i1])
-        displacements = phase_cross_correlation(avg_sample, r, upsample_factor=10)  # fit ref to target,
-        disps[i] = displacements[0]
-        if numpy.abs(displacements[0] - ref_offset).max() < config.ref_displacement_limit:
+        disps[i] = displacement(window_avg(max(0, f - n_roll), min(f + n_roll, n_frames)), r_fft, 10)
+        if numpy.abs(disps[i] - ref_offset).max() < config.ref_displacement_limit:
             stable_refs.append(i)
     sr_size = int(config.min_ref_size / 2)
     if debug:
@@ -231,18 +245,15 @@ def register(proc_path, prefix, config=None, bidiphase=None):
     if config.overwrite or not os.path.exists(disps_fn):
         if verbose:
             lprint(None, 'Estimating displacements')
-        for i in range(len(d)):
+        r_fft = fft.fftn(r)
+        for i in range(n_frames):
             i0 = max(0, i - n_roll)
             i1 = min(i + n_roll, n_frames)
             if not weights[i0:i1].sum():
                 # no usable frame in the window (e.g. during a long burst): interpolated below
                 disps[i] = numpy.nan
                 continue
-            weighted_sample = d[i0:i1] * weights[i0:i1, None, None]
-            avg_sample = numpy.sum(weighted_sample, axis=0) / numpy.sum(weights[i0:i1])
-            displacements = phase_cross_correlation(avg_sample, r,
-                                                    upsample_factor=config.subpixel_precision)  # fit ref to target,
-            disps[i, :2] = displacements[0]
+            disps[i] = displacement(window_avg(i0, i1), r_fft, config.subpixel_precision)
         numpy.save(disps_fn, disps)
 
     else:
