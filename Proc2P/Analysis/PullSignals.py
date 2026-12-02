@@ -4,7 +4,6 @@ from Proc2P.Bruker.LoadMovie import get_raw_movies
 from Proc2P.Bruker.LoadRegistered import Source, gevireg_version
 from Proc2P.Bruker.PreProc import SessionInfo
 import matplotlib.path as mplpath
-from statsmodels.stats.weightstats import DescrStatsW
 import os
 import json
 from multiprocessing import Process
@@ -181,17 +180,17 @@ def pull_signals(path, prefix, tag=None, ch='All', snr_weighted=False, enable_al
             if snr_weighted:
                 if weights is None:
                     #get the weights of each pixel within ROI for each cell based on snr in first chunk
-                    weights = []
                     # pick frames that are close to median (to exclude synchronous activations and PMT gating)
                     frame_mean = numpy.nanmean(inmem_data, axis=(1,2))
                     frame_IQR = numpy.nanpercentile(frame_mean, [25,75])
                     snr_frames = numpy.where(numpy.logical_and(frame_mean>frame_IQR[0], frame_mean<frame_IQR[1]))
-                    fovmean = numpy.nan_to_num(numpy.nanmean(inmem_data[snr_frames], axis=0))
-                    fovsd = numpy.nan_to_num(numpy.nanstd(inmem_data[snr_frames], axis=0))
-                    fovsnr = numpy.where(fovsd == 0, 0, fovmean / fovsd)
-                    for c in range(ncells):
-                        ind = indices[c]
-                        weights.append(fovsnr[ind[1], ind[0]])
+                    # pixel snr computed only in the ROIs: a copy of the frames of the whole FOV takes several GB
+                    roi_pixels = inmem_data[:, numpy.concatenate([ind[1] for ind in indices]),
+                                            numpy.concatenate([ind[0] for ind in indices])][snr_frames]
+                    pxmean = numpy.nan_to_num(numpy.nanmean(roi_pixels, axis=0))
+                    pxsd = numpy.nan_to_num(numpy.nanstd(roi_pixels, axis=0))
+                    pxsnr = numpy.where(pxsd == 0, 0, pxmean / pxsd)
+                    weights = numpy.split(pxsnr, numpy.cumsum([len(ind[0]) for ind in indices])[:-1])
                 if mask_only:
                     wmask = numpy.zeros(binmask.shape)
                     for c in range(ncells):
@@ -200,12 +199,9 @@ def pull_signals(path, prefix, tag=None, ch='All', snr_weighted=False, enable_al
                             wmask[c][ind] = weights[c] / numpy.nansum(weights[c])
                     return wmask
                 for c in range(ncells):
-                    #iterate frames and compute the weighted average of the polygon pixels
+                    #compute the weighted average of the polygon pixels in each frame
                     ind = indices[c]
-                    wweight = weights[c]
-                    for fi in range(len(inmem_data)):
-                        weighted_stats = DescrStatsW(inmem_data[fi, ind[1], ind[0]], weights=wweight, ddof=0, )
-                        traces[c, start+fi, chi] = weighted_stats.mean
+                    traces[c, start:stop, chi] = inmem_data[:, ind[1], ind[0]] @ weights[c] / weights[c].sum()
             else:
                 #compute simple average of the polygon in each frame
                 for c in range(ncells):
