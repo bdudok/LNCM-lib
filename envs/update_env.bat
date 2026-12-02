@@ -29,6 +29,10 @@ echo Syncing %UV_PROJECT_ENVIRONMENT%
 uv sync --locked
 if errorlevel 1 (
     echo uv sync failed, see the messages above.
+) else if not exist "%UV_PROJECT_ENVIRONMENT%\Scripts\python.exe" (
+    rem uv also syncs into an existing conda env in that folder, which has python.exe outside Scripts
+    echo %UV_PROJECT_ENVIRONMENT% holds an older env that uv did not create, for example a conda env.
+    echo Delete that folder and run this script again.
 ) else (
     rem the env is up to date with this uv.lock (envs\env_check.py compares them on import)
     copy /y uv.lock "%UV_PROJECT_ENVIRONMENT%\lncm_synced_uv.lock" >nul
