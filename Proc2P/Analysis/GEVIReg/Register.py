@@ -163,7 +163,9 @@ def register(proc_path, prefix, config=None, bidiphase=None):
     def norm_img(img, imin, irange):
         return numpy.clip((img - imin) / irange, 0, 1)
 
-    d = norm_img(data, norm_min, norm_range)
+    # float32 and clipped in place: the movie can be tens of thousands of frames
+    d = (data - numpy.float32(norm_min)) / numpy.float32(norm_range)
+    numpy.clip(d, 0, 1, out=d)
     r = norm_img(first_ref, norm_min, norm_range)
     # expected displacement of stable frames: the offset of the reference from the raw frames
     ref_offset = numpy.zeros(2)
