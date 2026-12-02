@@ -159,19 +159,11 @@ def pull_signals(path, prefix, tag=None, ch='All', snr_weighted=False, enable_al
         x = binmask[c].nonzero()
         assert len(x), f'Mask for c {c} is empty, export new ROI file.'
         indices.append(x)
-    rep_size = 0.20 * len(channels)
     t_start = datetime.datetime.now()
     for chi, ch in enumerate(channels):
-        t0 = datetime.datetime.now()
-        next_report = rep_size
         weights = None
         for t in range(int(nframes/chunk_len) + 1):
             start = int(t * chunk_len)
-            if start / nframes > next_report:
-                elapsed = datetime.datetime.now() - t0
-                speed = elapsed.total_seconds() / start * 1000
-                print(f'Pulling {prefix}:{int(next_report*100/len(channels)+50*chi):2d}% ({speed:.1f} ms/frame)')
-                next_report += rep_size
             stop = int(min(nframes, start + chunk_len))
             if use_movie == Source.Raw:
                 inmem_data = movies[ch][start:stop]
@@ -218,8 +210,7 @@ def pull_signals(path, prefix, tag=None, ch='All', snr_weighted=False, enable_al
         json.dump(pull_info, f, indent=2)
     elapsed = datetime.datetime.now() - t_start
     minutes = elapsed.total_seconds() / 60
-    speed = elapsed.total_seconds() / len(channels) / nframes * 1000
-    print(f'{prefix} finished in {minutes:.1f} minutes ({speed:.1f} ms / frame)')
+    print(f'{prefix} finished in {minutes:.1f} minutes')
     # print(traces.shape)
     avgtype = ('simple', 'weighted')[snr_weighted]
     message = f'Pulled {avgtype} average from {int(nframes)} frames ({ncells} regions, {nchannels} channels) from {prefix} roi {tag}.'
