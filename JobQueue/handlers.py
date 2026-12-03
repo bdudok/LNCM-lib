@@ -25,16 +25,9 @@ def pull_vm(data):
 
 
 def sima(data):
-    from Proc2P.Analysis import RoiEditor as roi_editor
-    from Proc2P.utils import logger
+    from Proc2P.Analysis.RoiEditor import roi_detector
     path, prefix, apps, config = data
-    if roi_editor.sima_available:
-        log = logger()
-        log.set_handle(path, prefix)
-        roi_editor.RoiEditor(path, prefix).autodetect(approach=apps, config=config, log=log)
-        return prefix
-    roi_editor.check_compatible_ops(path, prefix)
-    return f'{prefix}: {roi_editor.roi_detector(path, prefix, apps, config)}'
+    return roi_detector(path, prefix, apps, config)
 
 
 def pull_signals(data):

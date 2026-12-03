@@ -3,40 +3,42 @@ from Proc2P.Analysis.LoadPolys import FrameDisplay
 from Proc2P.Bruker.LoadRegistered import check_compatible_ops
 from Proc2P.utils import lprint, logger
 import os
-import shutil
+from dataclasses import dataclass
 from pathlib import Path
 import scipy
 import cv2
 import numpy
 from shapely.geometry import Polygon
-import sys
-
-if sys.version_info < (3, 7):
-    import sima
-
-    sima_available = True
-else:
-    sima_available = False
-    from Proc2P.Analysis.Autodetect_wrapper import roi_detector
-    from dataclasses import dataclass
-
-
-    @dataclass
-    class SIMAConfig:
-        # fields to be configurable from GUI
-        iPC_G: bool = True
-        PC_G: bool = True
-        STICA_G: bool = True
-        iPC_R: bool = True
-        PC_R: bool = True
-        STICA_R: bool = True
-        Start: int = 0  # first frame to include.
-        Stop: str | int = 'end'  # last frame to include (or anything that doesn't convert to an int to use all frames)
-        Diameter: float = 20  # args passed to SIMA
-        MinSize: float = 100  # args passed to SIMA
-        MaxSize: float = 200  # args passed to SIMA
-
 from multiprocessing import Process
+
+
+@dataclass
+class SIMAConfig:
+    # fields to be configurable from GUI
+    iPC_G: bool = True
+    PC_G: bool = True
+    STICA_G: bool = True
+    iPC_R: bool = True
+    PC_R: bool = True
+    STICA_R: bool = True
+    DN_G: bool = False  # dark nuclei (alternative to iPC)
+    DN_R: bool = False
+    Start: int = 0  # first frame to include.
+    Stop: str | int = 'end'  # last frame to include (or anything that doesn't convert to an int to use all frames)
+    Diameter: float = 20  # cell diameter (px) for PC, iPC and DN
+    MinSize: float = 100  # PC and iPC: regions smaller than this (px) are not cut further
+    MaxSize: float = 200  # PC and iPC: regions larger than this (px) are always cut
+    Workers: int = 8  # processes for the normalized cuts of PC and iPC
+
+
+def roi_detector(path, prefix, apps, config):
+    '''Run autodetect on one session (in this process; it used to call the Python 3.6 SIMA env).'''
+    check_compatible_ops(path, prefix)
+    log = logger()
+    log.set_handle(path, prefix)
+    lprint(None, 'Calling autodetect with:', (path, prefix, apps, config), logger=log)
+    RoiEditor(path, prefix).autodetect(approach=apps, config=config, log=log)
+    return prefix
 
 
 '''
@@ -57,16 +59,7 @@ class Worker(Process):
             # the whole thing goes in a try so worker is not dead on error. remove this for debugging.
             try:
                 path, prefix, apps, config = din
-                if sima_available:
-                    # if we're on Python 3.6 and sima installed, call the detector directly
-                    log = logger()
-                    log.set_handle(path, prefix)
-                    lprint(self, 'Calling autodetect with:', din, logger=log)
-                    RoiEditor(path, prefix, ).autodetect(approach=apps, config=config, log=log)
-                else:
-                    # if we're on Python 3.11, call the detector through the 3.6 executable
-                    check_compatible_ops(path, prefix)
-                    lprint(self, roi_detector(path, prefix, apps, config))
+                lprint(self, roi_detector(path, prefix, apps, config))
                 if self.res_queue is not None:
                     self.res_queue.put((self.__name__ + str(self.n), prefix))
             except Exception as e:
@@ -159,35 +152,27 @@ class RoiEditor(object):
         coords[:, 1] = numpy.minimum(coords[:, 1], image_shape[0] - 1)
         return coords
 
-    def autodetect(self, chunk_n=100, chunk_size=50, approach=('iPC', 'PC', 'IN'), config=None, exclude_opto=True,
-                   log=None):
-        if not sima_available:
-            print('For using segmentation, run using 3.6 env (2pcode36)')
-            raise EnvironmentError('SIMA not compatible with current Python version.')
+    def make_stack(self, chunk_n=100, chunk_size=50, config=None, exclude_opto=True, log=None):
+        '''
+        Averages of chunk_size consecutive frames at chunk_n random positions (in increasing order), for ROI detection.
+        Saves a preview of the max of the averages (and their kurtosis with 1 channel) as _avgmax.tif.
+        :param config: optional 'Start' and 'Stop' frame
+        :return: (chunk_n, rows - 2, cols - 2, n_channels) array with the dtype of the movie (1 px edge trimmed)
+        '''
         config = config or {}
-        approach = list(approach)
         prefix = self.prefix
         im = self.img.image
         n_channels = len(im.channels)
-        maxint = self.img.image.imdat.bitdepth - 1
-        force_re = False
+        maxint = im.imdat.bitdepth - 1
         opto_name = self.opPath / f'{prefix}_bad_frames.npy'
         if exclude_opto and os.path.exists(opto_name):
             have_opto = True
             bad_frames = numpy.load(opto_name)
             lprint(self, f'opto excluding {len(bad_frames)} frames', logger=log)
-
         else:
-            # lprint(self, 'no opto')
             have_opto = False
-        # find trim:
-        # x0, x1, y0, y1 = 10, 15, 10, 10
-        x0, x1, y0, y1 = 1, 1, 1, 1  # not needed for bruker
-        # create 50 frames which are each an average of 100, in random order
-        dsname = str(self.opPath / f'{prefix}_avgs.sima')
-        idsname = str(self.opPath / f'{prefix}_iavgs.sima')
+        x0, x1, y0, y1 = self.TRIM
         if 'Start' in config:
-            force_re = True
             try:
                 s1 = int(config['Start'])
             except Exception:
@@ -201,64 +186,78 @@ class RoiEditor(object):
         else:
             span = 0, im.nframes
         imlen = span[1] - span[0]
-        if force_re:
-            for n in [dsname, idsname]:
-                if os.path.exists(n):
-                    shutil.rmtree(n, ignore_errors=True)
-        if all([os.path.exists(dsname), os.path.exists(idsname), not force_re]):
-            ds = sima.ImagingDataset.load(dsname)
-            ids = sima.ImagingDataset.load(idsname)
-        else:
-            chunk_n = min(chunk_n, int(imlen / chunk_size) - 2)
-            lprint(self, 'Detecting', prefix, span, ', ', chunk_n, 'chunks')
-            imshape = (*im.imdat.data.shape, n_channels)
-            d = numpy.empty((chunk_n, imshape[1] - y1 - y0, imshape[2] - x1 - x0, n_channels),
-                            dtype=im.imdat.data.dtype)
-            chlist = numpy.sort(numpy.random.choice(int(imlen / chunk_size) - 2, chunk_n, replace=False))
-            for chunk, frame in enumerate(chlist):
-                # make ds and trim edges
-                # (16453, 512, 796, 1)
-                chunkslice = slice(span[0] + frame * chunk_size, span[0] + (frame + 1) * chunk_size)
-                # select frames. exclude opto frames if any.
-                if have_opto:
-                    chunkslice = [i for i in range(chunkslice.start, chunkslice.stop) if i not in bad_frames]
-                # include all channels
-                for chi, chn in enumerate(im.channels):
-                    d[chunk, ..., chi] = im.imdat.get_channel(chn)[chunkslice, y0:-y1, x0:-x1].mean(axis=0)
+        chunk_n = min(chunk_n, int(imlen / chunk_size) - 2)
+        lprint(self, 'Detecting', prefix, span, ', ', chunk_n, 'chunks')
+        imshape = (*im.imdat.data.shape, n_channels)
+        d = numpy.empty((chunk_n, imshape[1] - y1 - y0, imshape[2] - x1 - x0, n_channels),
+                        dtype=im.imdat.data.dtype)
+        chlist = numpy.sort(numpy.random.choice(int(imlen / chunk_size) - 2, chunk_n, replace=False))
+        for chunk, frame in enumerate(chlist):
+            chunkslice = slice(span[0] + frame * chunk_size, span[0] + (frame + 1) * chunk_size)
+            # select frames. exclude opto frames if any.
+            if have_opto:
+                chunkslice = [i for i in range(chunkslice.start, chunkslice.stop) if i not in bad_frames]
+            for chi, chn in enumerate(im.channels):
+                d[chunk, ..., chi] = im.imdat.get_channel(chn)[chunkslice, y0:-y1, x0:-x1].mean(axis=0)
 
-            # put noise on saturated pixels to prevent CA1PC from crashing
-            saturated = numpy.where(d == maxint)
-            d[saturated] = maxint - numpy.random.random(saturated[0].size) * 16
-            # save a picture of the averaged stuff in mIP
-            nicepic = numpy.zeros((imshape[1], imshape[2], 3), dtype='uint8')
-            lut = [2, 1, 0]
-            for ch in range(n_channels):
-                id = numpy.amax(d[..., ch], axis=0).astype('float')
-                id -= id.min()
-                id /= numpy.percentile(id, 99)
-                nicepic[y0:-y1, x0:-x1, lut[ch]] = numpy.minimum(id, 1) * 255
-            # add kurtosis image to blue channel
-            if n_channels == 1:
-                id = scipy.stats.kurtosis(d[..., 0], axis=0)
-                id -= id.min()
-                id /= numpy.percentile(id, 99)
-                nicepic[y0:-y1, x0:-x1, lut[2]] = numpy.minimum(id, 1) * 255
-            cv2.imwrite(str(self.opPath / f'{prefix}_avgmax.tif'), nicepic)
-            lprint(self, prefix, 'avgmax.tif saved', logger=log)
+        # put noise on saturated pixels to prevent CA1PC from crashing
+        saturated = numpy.where(d == maxint)
+        d[saturated] = maxint - numpy.random.random(saturated[0].size) * 16
+        # save a picture of the averaged stuff in mIP
+        nicepic = numpy.zeros((imshape[1], imshape[2], 3), dtype='uint8')
+        lut = [2, 1, 0]
+        for ch in range(n_channels):
+            id = numpy.amax(d[..., ch], axis=0).astype('float')
+            id -= id.min()
+            id /= numpy.percentile(id, 99)
+            nicepic[y0:-y1, x0:-x1, lut[ch]] = numpy.minimum(id, 1) * 255
+        # add kurtosis image to blue channel
+        if n_channels == 1:
+            id = scipy.stats.kurtosis(d[..., 0], axis=0)
+            id -= id.min()
+            id /= numpy.percentile(id, 99)
+            nicepic[y0:-y1, x0:-x1, lut[2]] = numpy.minimum(id, 1) * 255
+        cv2.imwrite(str(self.opPath / f'{prefix}_avgmax.tif'), nicepic)
+        lprint(self, prefix, 'avgmax.tif saved', logger=log)
+        return d
 
-            # create SIMA object
-            if os.path.exists(dsname) and not force_re:
-                ds = sima.ImagingDataset.load(dsname)
-            else:
-                # (num_frames, num_planes, num_rows, num_columns, num_channels)
-                ds = sima.ImagingDataset([sima.Sequence.create('ndarray', numpy.expand_dims(maxint - d, axis=1))],
-                                         dsname)
-            if os.path.exists(idsname) and not force_re:
-                ids = sima.ImagingDataset.load(idsname)
-            else:
-                ids = sima.ImagingDataset([sima.Sequence.create('ndarray', numpy.expand_dims(d, axis=1))],
-                                          idsname)
-        # run segmentation
+    TRIM = (1, 1, 1, 1)  # x0, x1, y0, y1: edge pixels left out of the detection
+
+    def autodetect(self, chunk_n=100, chunk_size=50, approach=('iPC', 'PC', 'IN'), config=None, exclude_opto=True,
+                   log=None, stack=None):
+        '''
+        Detect ROIs and save each approach's set as <prefix>_saved_roi_<tag>.npy.
+        :param approach: list of 'PC', 'iPC', 'STICA' (or 'IN'), 'DN', each optionally with -G or -R for the channel
+            PC: CA1PC on the inverted stack; iPC: CA1PC on the stack (dark nuclei); STICA: on the inverted stack;
+            DN: dark nuclei (Segmentation.dark_nuclei).
+        :param config: Diameter, MinSize, MaxSize (PC, iPC), comps, mu (STICA), Start, Stop (frames), Workers
+        :param stack: the output of make_stack, if already made
+        '''
+        from Proc2P.Analysis.Segmentation.ca1pc import plane_ca1pc
+        from Proc2P.Analysis.Segmentation.dark_nuclei import dark_nuclei
+        from Proc2P.Analysis.Segmentation.opca import stack_opca
+        from Proc2P.Analysis.Segmentation.stica import stica
+
+        config = config or {}
+        approach = list(approach)
+        im = self.img.image
+        maxint = im.imdat.bitdepth - 1
+        x0, x1, y0, y1 = self.TRIM
+        if stack is None:
+            stack = self.make_stack(chunk_n, chunk_size, config, exclude_opto, log)
+        n_workers = int(config.get('Workers', 1))
+        opca_cache = {}
+
+        def get_stack(ch, inverted):
+            d = stack[..., ch].astype('float64')
+            return maxint - d if inverted else d
+
+        def get_opca(ch, inverted, num_pcs):
+            key = (ch, inverted, num_pcs)
+            if key not in opca_cache:
+                opca_cache[key] = stack_opca(get_stack(ch, inverted), num_pcs)
+            return opca_cache[key]
+
         for item in approach:
             # find index of channel
             ch = 0
@@ -269,6 +268,7 @@ class RoiEditor(object):
                     ch = 1
             if item.endswith('-G') and 'Ch2' in im.channels:
                 ch = im.channels.index('Ch2')
+            kind = item.split('-')[0]
             # default params if not specified
             pnames = ('Diameter', 'MinSize', 'MaxSize')
             pdefs = (10, 40, 200)
@@ -279,63 +279,48 @@ class RoiEditor(object):
                     config[pname] = pval
                 if not config[pname] == pval:
                     all_def = False
-            if 'PC' in item:
+            if kind in ('PC', 'iPC'):
                 if not all_def:
                     itemtag = item + '-'.join([str(config[pname]) for pname in pnames])
-            lprint(self, item, 'Size setting: diam', config['Diameter'], 'min:', config['MinSize'], 'max:',
-                   config['MaxSize'], logger=log)
-
-            py_approach = sima.segment.PlaneCA1PC(channel=ch, verbose=False,
-                                                  cut_min_size=int(config['MinSize']),
-                                                  cut_max_size=int(config['MaxSize']),
-                                                  x_diameter=int(config['Diameter']),
-                                                  y_diameter=int(config['Diameter']), )
-            if 'PC' in item and 'iPC' not in item:
+                lprint(self, item, 'Size setting: diam', config['Diameter'], 'min:', config['MinSize'], 'max:',
+                       config['MaxSize'], logger=log)
+                inverted = kind == 'PC'
                 try:
-                    rois = ds.segment(py_approach, 'pc_ROIs')
-                    self.saveauto(rois, itemtag, x0, y0)
+                    polys = plane_ca1pc(get_stack(ch, inverted), cut_min_size=int(config['MinSize']),
+                                        cut_max_size=int(config['MaxSize']), x_diameter=int(config['Diameter']),
+                                        y_diameter=int(config['Diameter']), n_workers=n_workers,
+                                        opca=get_opca(ch, inverted, 75))
                 except AssertionError:
-                    lprint(self, 'CA1PC crashed for', prefix, logger=log)
-            if 'iPC' in item:
-                try:
-                    rois = ids.segment(py_approach, 'ipc_ROIs')
-                    self.saveauto(rois, itemtag, x0, y0)
-                except AssertionError:
-                    lprint(self, 'CA1PC-i crashed for', prefix, logger=log)
-            if 'IN' in item or 'STICA' in item:
+                    lprint(self, 'CA1PC crashed for', self.prefix, logger=log)
+                    continue
+                lprint(self, self.saveauto(polys, itemtag, x0, y0), logger=log)
+            elif kind in ('IN', 'STICA'):
                 # default params if not specified
                 if 'comps' not in config:
                     config['comps'] = 75
                 if 'mu' not in config:
                     config['mu'] = 0.1
-                stica_approach = sima.segment.STICA(channel=ch, components=int(config['comps']), mu=float(config['mu']),
-                                                    verbose=False)
-                stica_approach.append(sima.segment.SparseROIsFromMasks())
-                stica_approach.append(sima.segment.SmoothROIBoundaries())
-                stica_approach.append(sima.segment.MergeOverlapping(threshold=0.5))
-                rois = ds.segment(stica_approach, 'stica_ROIs')
-
-                retval = self.saveauto(rois, item, x0, y0, filter=50 * 50)
-                lprint(self, retval, logger=log)
-
-        # clean up sima folders
-        ds, ids = None, None
-        for fn in (dsname, idsname):
-            try:
-                shutil.rmtree(fn)
-            except Exception:
-                pass
+                comps = int(config['comps'])
+                polys = stica(get_stack(ch, True), mu=float(config['mu']), components=comps,
+                              opca=get_opca(ch, True, comps))
+                lprint(self, self.saveauto(polys, item, x0, y0, filter=50 * 50), logger=log)
+            elif kind == 'DN':
+                itemtag = item + str(config['Diameter'])
+                lprint(self, item, 'Diameter', config['Diameter'], logger=log)
+                polys = dark_nuclei(get_stack(ch, False), diameter=float(config['Diameter']))
+                lprint(self, self.saveauto(polys, itemtag, x0, y0), logger=log)
+            else:
+                lprint(self, 'Unknown approach', item, logger=log)
 
     def saveauto(self, input_rois, tag, x0, y0, filter=None):
+        '''Save polygons ((n, 2) x, y arrays in stack coordinates) as an ROI set, optionally only those with area < filter.'''
         fn = self.opPath / f'{self.prefix}_saved_roi_{tag}'
         nrs = []
         for poly in input_rois:
-            roi = []
-            for p in poly.coords[0]:
-                roi.append([p[0] + x0, p[1] + y0])
+            roi = [[p[0] + x0, p[1] + y0] for p in poly]
             if filter is None:
                 nrs.append(roi)
-            elif Polygon(roi).area < filter:
+            elif len(roi) > 2 and Polygon(roi).area < filter:
                 nrs.append(roi)
         RoiEditor.save_roi(nrs, fn, self.img.image.info['sz'])
         return f'{len(nrs)} ROIs saved in {fn}'

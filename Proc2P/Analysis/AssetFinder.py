@@ -49,7 +49,7 @@ def get_processed_tags(procpath, prefix, which_level='processed'):
             if match is not None:
                 hits.append((match.group(1), int(match.group(2))))
         if not len(hits):
-            hyphen_roi_list = ('STICA', 'PC', 'iPC')
+            hyphen_roi_list = ('STICA', 'PC', 'iPC', 'DN')
             ch_list = ('G', 'R')
             for roi in hyphen_roi_list:
                 for ch in ch_list:
