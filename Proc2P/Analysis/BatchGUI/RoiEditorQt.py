@@ -23,8 +23,9 @@ Left pane: the input ROI set on the preview image. Right pane: the output ROIs. 
     Min, Max: size range (square root of the area) of the selected input ROIs.
     Ring: selects input ROIs whose ring (1-3 px around the ROI) is brighter than the surround (5-9 px) by this factor,
         in the SD of the averaged frames of the channel chosen next to it (R or G, set from the input set's tag).
-        Dark nuclei of bright cells have > 1.2. The SD image is saved by autodetect; for sessions detected before,
-        the first use reads the movie (_avgsd_<channel>.npy). 0: off.
+        Dark nuclei of bright cells have > 1.2. 0: off. Autodetect saves the ratios of iPC sets
+        (_ringcontrast_<tag>_<R or G>.npy) and the SD image (_avgsd_<channel>.npy). Other sets are computed from the
+        SD image; for sessions detected before, the first use makes it from the movie in the background.
     Edge: selects input ROIs at least this many pixels from the image edge.
     l / i: lasso on either pane, adds the selected input ROIs whose centroid is inside
         (i: dilated by 3 pixels). Only these stay selected (yellow), so a right click adds only these, until a
@@ -42,6 +43,25 @@ LINE_WIDTH = 1.5  # cosmetic pen width: pixels on the screen at any zoom (as 1 p
 DRAG_PX = 4  # a left button press that moves more than this pans the view instead of clicking
 COLORS = {'excluded': QtGui.QColor('gray'), 'included': QtGui.QColor('yellow'), 'output': QtGui.QColor('magenta'),
           'stroke': QtGui.QColor('cyan')}
+
+
+class SdLoader(QtCore.QThread):
+    '''Runs load (returning the SD images) outside the GUI thread.'''
+    loaded = QtCore.Signal(object)
+    failed = QtCore.Signal(str)
+
+    def __init__(self, load):
+        super().__init__()
+        self.load = load
+
+    def run(self):
+        try:
+            self.loaded.emit(self.load())
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+_running_loaders = set()  # references keep a loader alive until it finishes, also if its window is closed
 
 
 class AddModes(Enum):
@@ -220,6 +240,7 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
         self.sizes = numpy.zeros(0)  # sqrt(area) per input ROI
         self.edge_dist = numpy.zeros(0)  # distance of each input ROI from the image edge
         self.sd_images = None  # SD of the averaged frames per channel name, loaded when the Ring slider is used
+        self.sd_loader = None
         self.ring_cache = {}  # ring contrast per (input set, channel)
         self.included = numpy.zeros(0, dtype=bool)
         self.output_polys = []
@@ -427,8 +448,7 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
             return
         self.settings.setValue('input_tag', self.roi_list.currentText())
         if fn not in self.loaded_sets:
-            self.loaded_sets[fn] = [numpy.array(p, dtype=float) for p in RoiEditor.load_roi(self.opPath / fn)
-                                    if len(p) >= 3]
+            self.loaded_sets[fn] = RoiEditor.load_input_polys(self.opPath / fn)
         self.input_polys = self.loaded_sets[fn]
         pen = make_pen(COLORS['included'])
         for poly in self.input_polys:
@@ -461,37 +481,58 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
     def update_included(self):
         included = (self.sizes >= self.min_size.value()) & (self.sizes <= self.max_size.value())
         included &= self.edge_dist >= self.edge.value()
+        message = f'{included.sum()} of {len(included)} input ROIs selected'
         if self.ring.value():
             ratios = self.ring_ratios()
-            if ratios is not None:
+            if ratios is None:
+                message = 'Making the SD image from the movie for the Ring filter...'
+            else:
                 included &= ratios >= self.ring.value() / 100
+                message = f'{included.sum()} of {len(included)} input ROIs selected'
         self.included = included
         self.color_input()
-        self.statusBar().showMessage(f'{included.sum()} of {len(included)} input ROIs selected')
+        self.statusBar().showMessage(message)
 
     def load_sd_images(self):
         return RoiEditor(self.procpath, self.prefix).sd_images(log=self.log)
 
     def ring_ratios(self):
-        '''Ring contrast of the input ROIs in the SD image of the chosen channel; None (and Ring set to 0) on error.'''
+        '''
+        Ring contrast of the input ROIs in the chosen channel: saved by autodetect, or computed from the SD image.
+        None while the SD image is being made in the background (update_included runs again when it is ready).
+        '''
         key = (self.roi_list.currentData(), self.ring_channel.currentText())
-        if key not in self.ring_cache:
-            self.statusBar().showMessage('Computing the ring contrast...')
-            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-            QtWidgets.QApplication.processEvents()
-            try:
-                if self.sd_images is None:
-                    self.sd_images = self.load_sd_images()
-                channels = list(self.sd_images)
-                channel = channels[RoiEditor.channel_index(channels, '-' + key[1])]
-                self.ring_cache[key] = ring_contrast(self.input_polys, self.sd_images[channel])
-            except Exception as e:
-                QtWidgets.QApplication.restoreOverrideCursor()
-                QtWidgets.QMessageBox.warning(self, 'Ring filter', f'Could not compute the ring contrast: {e}')
-                self.ring.setValue(0)
-                return None
-            QtWidgets.QApplication.restoreOverrideCursor()
+        if key in self.ring_cache:
+            return self.ring_cache[key]
+        fn = RoiEditor.ring_file(self.opPath, self.prefix, self.roi_list.currentText(), key[1])
+        if fn.exists():
+            ratios = numpy.load(fn)
+            if len(ratios) == len(self.input_polys):
+                self.ring_cache[key] = ratios
+                return ratios
+        if self.sd_images is None:
+            if self.sd_loader is None:
+                self.sd_loader = SdLoader(self.load_sd_images)
+                self.sd_loader.loaded.connect(self.sd_loaded)
+                self.sd_loader.failed.connect(self.sd_failed)
+                _running_loaders.add(self.sd_loader)
+                self.sd_loader.finished.connect(lambda loader=self.sd_loader: _running_loaders.discard(loader))
+                self.sd_loader.start()
+            return None
+        channels = list(self.sd_images)
+        channel = channels[RoiEditor.channel_index(channels, '-' + key[1])]
+        self.ring_cache[key] = ring_contrast(self.input_polys, self.sd_images[channel])
         return self.ring_cache[key]
+
+    def sd_loaded(self, sd_images):
+        self.sd_images = sd_images
+        self.sd_loader = None
+        self.update_included()
+
+    def sd_failed(self, error):
+        self.sd_loader = None
+        QtWidgets.QMessageBox.warning(self, 'Ring filter', f'Could not make the SD image: {error}')
+        self.ring.setValue(0)
 
     def color_input(self):
         pens = {True: make_pen(COLORS['included']), False: make_pen(COLORS['excluded'])}
@@ -648,6 +689,10 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
             if answer != QtWidgets.QMessageBox.Yes:
                 event.ignore()
                 return
+        if self.sd_loader is not None:
+            # the loader finishes on its own; its result is not needed
+            self.sd_loader.loaded.disconnect(self.sd_loaded)
+            self.sd_loader.failed.disconnect(self.sd_failed)
         event.accept()
 
 

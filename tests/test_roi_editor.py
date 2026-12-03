@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 
 import pytest
 
@@ -79,22 +80,46 @@ def test_click_lasso_and_save(editor, tmp_path):
     assert editor.save() == f'{PREFIX}_saved_roi_1'
 
 
+def wait_for(condition, timeout=5.0):
+    '''Process Qt events until condition() is true'''
+    end = time.monotonic() + timeout
+    while not condition() and time.monotonic() < end:
+        QtTest.QTest.qWait(20)
+    assert condition()
+
+
 def test_ring_and_edge_filters(editor, monkeypatch):
-    '''Ring selects the ROI in a bright ring of the SD image of the tag's channel; Edge the ROIs away from the edge'''
+    '''Ring selects the ROI in a bright ring of the SD image of the chosen channel; Edge the ROIs away from the edge.
+    The SD image is made once, in the background, also if the slider moves meanwhile.'''
     sd = numpy.ones((100, 100))
     sd[7:24, 37:54] = 2  # bright around the second square (x 40-50, y 10-20)
     sd[10:21, 40:51] = 1
     loads = []
-    monkeypatch.setattr(editor, 'load_sd_images', lambda: loads.append(1) or {'Ch1': numpy.ones((100, 100)), 'Ch2': sd})
+
+    def load():
+        loads.append(1)
+        time.sleep(0.3)
+        return {'Ch1': numpy.ones((100, 100)), 'Ch2': sd}
+    monkeypatch.setattr(editor, 'load_sd_images', load)
     editor.ring_channel.setCurrentText('G')
-    editor.ring.setValue(150)
-    assert editor.included.tolist() == [False, True, False, False]
+    for value in range(140, 160):
+        editor.ring.setValue(value)  # the GUI keeps running while the SD image is made
+    wait_for(lambda: editor.sd_images is not None and editor.included.tolist() == [False, True, False, False])
+    assert len(loads) == 1
     editor.ring_channel.setCurrentText('R')
     assert not editor.included.any()
-    assert len(loads) == 1
     editor.ring.setValue(0)
     editor.edge.setValue(11)
     assert editor.included.tolist() == [False, False, False, True]
+
+
+def test_ring_uses_saved_ratios(editor, tmp_path):
+    '''Ratios saved by autodetect are used without the SD image'''
+    numpy.save(RoiEditor.ring_file(tmp_path / PREFIX, PREFIX, 'auto', 'R'), numpy.array([1.0, 1.0, 1.5, 1.0]))
+    editor.ring_channel.setCurrentText('R')
+    editor.ring.setValue(120)
+    assert editor.included.tolist() == [False, False, True, False]
+    assert editor.sd_loader is None
 
 
 def test_remembers_input_set(editor, tmp_path):

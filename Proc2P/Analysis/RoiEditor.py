@@ -237,6 +237,16 @@ class RoiEditor(object):
         return {ch: numpy.load(self.sd_file(ch)) for ch in channels}
 
     @staticmethod
+    def ring_file(op_path, prefix, tag, color):
+        '''Ring contrast of the ROIs of a set (in the order load_input_polys gives them), in channel R or G.'''
+        return Path(op_path) / f'{prefix}_ringcontrast_{tag}_{color}.npy'
+
+    @staticmethod
+    def load_input_polys(fn):
+        '''The ROIs of a saved set with at least 3 vertices, as (n, 2) float arrays (as the editor uses them).'''
+        return [numpy.array(p, dtype=float) for p in RoiEditor.load_roi(fn) if len(p) >= 3]
+
+    @staticmethod
     def channel_index(channels, item):
         '''Index of the channel an approach (e.g. 'iPC-R') runs on: -R is Ch1, -G is Ch2, otherwise the first.'''
         ch = 0
@@ -262,6 +272,7 @@ class RoiEditor(object):
         '''
         from Proc2P.Analysis.Segmentation.ca1pc import plane_ca1pc
         from Proc2P.Analysis.Segmentation.opca import stack_opca
+        from Proc2P.Analysis.Segmentation.rois import ring_contrast
         from Proc2P.Analysis.Segmentation.stica import stica
 
         config = config or {}
@@ -312,6 +323,13 @@ class RoiEditor(object):
                     lprint(self, 'CA1PC crashed for', self.prefix, logger=log)
                     continue
                 lprint(self, self.saveauto(polys, itemtag, x0, y0), logger=log)
+                color = {'Ch1': 'R', 'Ch2': 'G'}.get(im.channels[ch])
+                if kind == 'iPC' and color is not None:
+                    # for the Ring filter of the editor
+                    rois = self.load_input_polys(self.opPath / f'{self.prefix}_saved_roi_{itemtag}.npy')
+                    ratios = ring_contrast(rois, numpy.load(self.sd_file(im.channels[ch])))
+                    numpy.save(self.ring_file(self.opPath, self.prefix, itemtag, color), ratios)
+                    lprint(self, item, 'ring contrast saved', logger=log)
             elif kind in ('IN', 'STICA'):
                 # default params if not specified
                 if 'comps' not in config:
