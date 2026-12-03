@@ -14,7 +14,6 @@ If there are settings that depend on the python version, set its value in the js
 @dataclass(frozen=True)
 class SiteConfig:
     EDF_fs_key: str #for reading the sample rate from an edf file. Used only when opening an EDF file.
-    python36_executable: str #for calling SIMA functions.
     alt_processed_paths: list # LoadRegistered uses this to find archived motion-corrected movies in backups
     alt_raw_paths: list # scripts use this to find archived raw movies in backups
     ledcal: float #100 % led power in mW, for calibrating photostimulation intensity

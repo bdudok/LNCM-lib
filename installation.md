@@ -17,4 +17,4 @@
 5. If importing LNCM-lib warns that the env is not up to date, run `envs\update_env.bat` again.
 
 ## Envs for other tools
-SIMA (Python 3.6), DeepLabCut and PyControl need separate envs: see `envs/ENV_SETUP_README.txt`.
+DeepLabCut and PyControl need separate envs: see `envs/ENV_SETUP_README.txt`.
