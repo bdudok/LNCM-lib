@@ -26,7 +26,6 @@ class SIMAConfig:
     Diameter: float = 20  # cell diameter (px) for PC and iPC
     MinSize: float = 100  # PC and iPC: regions smaller than this (px) are not cut further
     MaxSize: float = 200  # PC and iPC: regions larger than this (px) are always cut
-    Workers: int = 8  # processes for the normalized cuts of PC and iPC
 
 
 def roi_detector(path, prefix, apps, config):
@@ -267,7 +266,8 @@ class RoiEditor(object):
         Detect ROIs and save each approach's set as <prefix>_saved_roi_<tag>.npy.
         :param approach: list of 'PC', 'iPC', 'STICA' (or 'IN'), each optionally with -G or -R for the channel
             PC: CA1PC on the inverted stack; iPC: CA1PC on the stack (dark nuclei); STICA: on the inverted stack.
-        :param config: Diameter, MinSize, MaxSize (PC, iPC), comps, mu (STICA), Start, Stop (frames), Workers
+        :param config: Diameter, MinSize, MaxSize (PC, iPC), comps, mu (STICA), Start, Stop (frames),
+            Workers (processes for the normalized cuts of PC and iPC, default 8)
         :param stack: the output of make_stack, if already made
         '''
         from Proc2P.Analysis.Segmentation.ca1pc import plane_ca1pc
@@ -282,7 +282,7 @@ class RoiEditor(object):
         x0, x1, y0, y1 = self.TRIM
         if stack is None:
             stack = self.make_stack(chunk_n, chunk_size, config, exclude_opto, log)
-        n_workers = int(config.get('Workers', 1))
+        n_workers = int(config.get('Workers', 8))
         opca_cache = {}
 
         def get_stack(ch, inverted):
