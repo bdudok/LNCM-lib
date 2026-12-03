@@ -3,8 +3,7 @@ import numpy
 import pytest
 
 from Proc2P.Analysis.Segmentation.ca1pc import plane_ca1pc
-from Proc2P.Analysis.Segmentation.dark_nuclei import dark_nuclei
-from Proc2P.Analysis.Segmentation.rois import first_polygon_coords, poly2mask
+from Proc2P.Analysis.Segmentation.rois import first_polygon_coords, poly2mask, ring_contrast
 from Proc2P.Analysis.Segmentation.stica import merge_overlapping
 
 
@@ -47,12 +46,21 @@ def test_merge_overlapping():
     assert len(out) == 2
 
 
-def test_dark_nuclei_finds_cells_not_noise():
-    stack, centers = make_cells()
-    polys = dark_nuclei(stack, diameter=16)
-    assert found(polys, centers, stack.shape[1:]) >= 0.8 * len(centers)
-    # nothing in the noise-only right half
-    assert all(p[:, 0].min() < 55 for p in polys)
+def test_ring_contrast():
+    '''A ROI in a bright ring has ring contrast 2; one on a flat image 1; one with no pixels NaN.'''
+    yy, xx = numpy.mgrid[:60, :60]
+    image = numpy.ones((60, 60))
+    d = numpy.hypot(yy - 20, xx - 20)
+    image[(d > 4) & (d <= 7.2)] = 2
+    image[:2] = numpy.nan  # trimmed edge
+    disc = numpy.flatnonzero(d <= 4)
+    cell = first_polygon_coords(disc, image.shape)
+    flat = cell + [25, 25]
+    empty = numpy.array([[50.2, 50.2], [50.4, 50.2], [50.4, 50.4]])
+    ratios = ring_contrast([cell, flat, empty], image)
+    assert ratios[0] == pytest.approx(2)
+    assert ratios[1] == pytest.approx(1)
+    assert numpy.isnan(ratios[2])
 
 
 @pytest.mark.parametrize('n_workers', [2])

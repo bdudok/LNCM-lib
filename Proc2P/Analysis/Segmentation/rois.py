@@ -4,6 +4,7 @@ Masks are handled as flat pixel indices (sorted) into an image of a given shape.
 '''
 import numpy
 import shapely
+from scipy import ndimage
 from shapely.geometry import Polygon
 from skimage.measure import find_contours
 
@@ -74,3 +75,34 @@ def circularity_ok(indices, shape, threshold=0.5):
     circle_area = perimeter ** 2 / (4 * numpy.pi)
     with numpy.errstate(divide='ignore', invalid='ignore'):
         return len(indices) / circle_area > threshold
+
+
+def ring_contrast(polys, image, ring=(1, 3), surround=(5, 9)):
+    '''
+    Mean of the image in a ring around each ROI over its mean in a surround further out, e.g. with the SD of the
+    averaged frames (RoiEditor.sd_images), > 1 for a dark nucleus in a bright cell body.
+    The ring and surround are between two 4-connected dilations of the ROI mask, given as (inner, outer) pixels.
+    NaN pixels (the trimmed edge of the SD image) are left out.
+    :param polys: list of (n, 2) arrays of x, y coordinates
+    :return: array with one ratio per ROI (NaN if the ring or the surround has no pixels)
+    '''
+    shape = image.shape
+    struct = ndimage.generate_binary_structure(2, 1)
+    out = numpy.full(len(polys), numpy.nan)
+    for i, poly in enumerate(polys):
+        indices = poly2mask([poly], shape)
+        if not len(indices):
+            continue
+        rows, cols = numpy.unravel_index(indices, shape)
+        r0, r1, c0, c1 = _crop(rows, cols, shape, surround[1] + 1)
+        mask = numpy.zeros((r1 - r0, c1 - c0), dtype=bool)
+        mask[rows - r0, cols - c0] = True
+        grown = {k: ndimage.binary_dilation(mask, struct, k) if k else mask for k in (*ring, *surround)}
+        crop = image[r0:r1, c0:c1]
+        means = []
+        for inner, outer in (ring, surround):
+            values = crop[grown[outer] & ~grown[inner]]
+            values = values[~numpy.isnan(values)]
+            means.append(values.mean() if len(values) else numpy.nan)
+        out[i] = means[0] / means[1]
+    return out

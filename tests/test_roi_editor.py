@@ -79,6 +79,24 @@ def test_click_lasso_and_save(editor, tmp_path):
     assert editor.save() == f'{PREFIX}_saved_roi_1'
 
 
+def test_ring_and_edge_filters(editor, monkeypatch):
+    '''Ring selects the ROI in a bright ring of the SD image of the tag's channel; Edge the ROIs away from the edge'''
+    sd = numpy.ones((100, 100))
+    sd[7:24, 37:54] = 2  # bright around the second square (x 40-50, y 10-20)
+    sd[10:21, 40:51] = 1
+    loads = []
+    monkeypatch.setattr(editor, 'load_sd_images', lambda: loads.append(1) or {'Ch1': numpy.ones((100, 100)), 'Ch2': sd})
+    editor.ring_channel.setCurrentText('G')
+    editor.ring.setValue(150)
+    assert editor.included.tolist() == [False, True, False, False]
+    editor.ring_channel.setCurrentText('R')
+    assert not editor.included.any()
+    assert len(loads) == 1
+    editor.ring.setValue(0)
+    editor.edge.setValue(11)
+    assert editor.included.tolist() == [False, False, False, True]
+
+
 def test_remembers_input_set(editor, tmp_path):
     RoiEditor.save_roi([square(5, 5, 5)], tmp_path / PREFIX / f'{PREFIX}_saved_roi_other', (100, 100))
     editor.close()

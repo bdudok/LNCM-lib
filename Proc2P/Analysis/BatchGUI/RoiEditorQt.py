@@ -9,6 +9,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from shapely.geometry import Point, Polygon
 
 from Proc2P.Analysis.RoiEditor import RoiEditor
+from Proc2P.Analysis.Segmentation.rois import ring_contrast
 from Proc2P.AppIcon import set_app_icon
 from Proc2P.utils import logger, lprint
 
@@ -19,8 +20,14 @@ Left pane: the input ROI set on the preview image. Right pane: the output ROIs. 
     f (Reset view): fit the whole image.
     Input pane: left click adds the ROI under the cursor, right click adds all ROIs within the size range.
     Output pane: left click removes the ROI under the cursor, right click starts drawing a ROI (as g).
-    l / i: lasso on either pane, adds the input ROIs within the size range whose centroid is inside
-        (i: dilated by 3 pixels). Only these stay selected (yellow), so a right click adds only these, until a size
+    Min, Max: size range (square root of the area) of the selected input ROIs.
+    Ring: selects input ROIs whose ring (1-3 px around the ROI) is brighter than the surround (5-9 px) by this factor,
+        in the SD of the averaged frames of the channel chosen next to it (R or G, set from the input set's tag).
+        Dark nuclei of bright cells have > 1.2. The SD image is saved by autodetect; for sessions detected before,
+        the first use reads the movie (_avgsd_<channel>.npy). 0: off.
+    Edge: selects input ROIs at least this many pixels from the image edge.
+    l / i: lasso on either pane, adds the selected input ROIs whose centroid is inside
+        (i: dilated by 3 pixels). Only these stay selected (yellow), so a right click adds only these, until a
         slider is moved.
     g: draw ROIs. r: lasso that removes the output ROIs whose centroid is inside.
         Left click adds a vertex (drag with the left button to add more), right click closes the polygon.
@@ -211,6 +218,9 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
         self.input_items = []
         self.input_paths = []  # QPainterPath per input ROI, for hit tests
         self.sizes = numpy.zeros(0)  # sqrt(area) per input ROI
+        self.edge_dist = numpy.zeros(0)  # distance of each input ROI from the image edge
+        self.sd_images = None  # SD of the averaged frames per channel name, loaded when the Ring slider is used
+        self.ring_cache = {}  # ring contrast per (input set, channel)
         self.included = numpy.zeros(0, dtype=bool)
         self.output_polys = []
         self.output_items = []
@@ -243,6 +253,12 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
         self.gamma = self.add_slider(controls, 'Gamma', 1, 30, 15)
         self.min_size = self.add_slider(controls, 'Min', 0, 1, 0)
         self.max_size = self.add_slider(controls, 'Max', 0, 1, 1)
+        self.ring = self.add_slider(controls, 'Ring', 0, 300, 0, scale=0.01)
+        self.ring_channel = QtWidgets.QComboBox()
+        self.ring_channel.addItems(['R', 'G'])
+        self.ring_channel.setFocusPolicy(QtCore.Qt.NoFocus)
+        controls.addWidget(self.ring_channel)
+        self.edge = self.add_slider(controls, 'Edge', 0, 50, 0)
         self.channel_boxes = {}
         for channel in 'RGB':
             box = QtWidgets.QCheckBox(channel)
@@ -301,17 +317,23 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
         self.gamma.valueChanged.connect(self.update_image)
         self.min_size.valueChanged.connect(self.update_included)
         self.max_size.valueChanged.connect(self.update_included)
+        self.ring.valueChanged.connect(self.update_included)
+        self.ring_channel.currentIndexChanged.connect(self.update_included)
+        self.edge.valueChanged.connect(self.update_included)
 
-    def add_slider(self, layout, name, vmin, vmax, value):
+    def add_slider(self, layout, name, vmin, vmax, value, scale=1):
+        '''Slider with a label showing the value times scale.'''
+        def text(v):
+            return f'{name}: {v}' if scale == 1 else f'{name}: {v * scale:.2f}'
         label = QtWidgets.QLabel(name)
         slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
         slider.setRange(vmin, vmax)
         slider.setValue(value)
         slider.setFixedWidth(120)
         slider.setFocusPolicy(QtCore.Qt.NoFocus)
-        slider.valueChanged.connect(lambda v: label.setText(f'{name}: {v}'))
-        label.setText(f'{name}: {value}')
-        label.setMinimumWidth(label.fontMetrics().horizontalAdvance(f"{name}: 000") + 4)
+        slider.valueChanged.connect(lambda v: label.setText(text(v)))
+        label.setText(text(value))
+        label.setMinimumWidth(label.fontMetrics().horizontalAdvance(text(vmax)) + 4)
         layout.addWidget(label)
         layout.addWidget(slider)
         return slider
@@ -400,6 +422,7 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
         self.input_items, self.input_paths, self.input_polys = [], [], []
         if fn is None:
             self.sizes = numpy.zeros(0)
+            self.edge_dist = numpy.zeros(0)
             self.included = numpy.zeros(0, dtype=bool)
             return
         self.settings.setValue('input_tag', self.roi_list.currentText())
@@ -416,6 +439,15 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
             path.addPolygon(qpoly)
             self.input_paths.append(path)
         self.sizes = numpy.array([numpy.sqrt(Polygon(p).area) for p in self.input_polys])
+        h, w = self.image_shape
+        self.edge_dist = numpy.array([min(p[:, 0].min(), p[:, 1].min(), w - 1 - p[:, 0].max(), h - 1 - p[:, 1].max())
+                                      for p in self.input_polys])
+        # the channel of the Ring filter follows the input set's tag (e.g. iPC-R...), if it has one
+        parts = self.roi_list.currentText().split('-')
+        if len(parts) > 1 and parts[1][:1] in ('R', 'G'):
+            self.ring_channel.blockSignals(True)
+            self.ring_channel.setCurrentText(parts[1][:1])
+            self.ring_channel.blockSignals(False)
         self.included = numpy.ones(len(self.input_polys), dtype=bool)
         lims = (int(self.sizes.min()), int(self.sizes.max()) + 1) if len(self.sizes) else (0, 1)
         for slider, value in ((self.min_size, lims[0]), (self.max_size, lims[1])):
@@ -427,8 +459,39 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
         self.statusBar().showMessage(f'{len(self.input_polys)} ROIs in {self.roi_list.currentText()}')
 
     def update_included(self):
-        self.included = (self.sizes >= self.min_size.value()) & (self.sizes <= self.max_size.value())
+        included = (self.sizes >= self.min_size.value()) & (self.sizes <= self.max_size.value())
+        included &= self.edge_dist >= self.edge.value()
+        if self.ring.value():
+            ratios = self.ring_ratios()
+            if ratios is not None:
+                included &= ratios >= self.ring.value() / 100
+        self.included = included
         self.color_input()
+        self.statusBar().showMessage(f'{included.sum()} of {len(included)} input ROIs selected')
+
+    def load_sd_images(self):
+        return RoiEditor(self.procpath, self.prefix).sd_images(log=self.log)
+
+    def ring_ratios(self):
+        '''Ring contrast of the input ROIs in the SD image of the chosen channel; None (and Ring set to 0) on error.'''
+        key = (self.roi_list.currentData(), self.ring_channel.currentText())
+        if key not in self.ring_cache:
+            self.statusBar().showMessage('Computing the ring contrast...')
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+            QtWidgets.QApplication.processEvents()
+            try:
+                if self.sd_images is None:
+                    self.sd_images = self.load_sd_images()
+                channels = list(self.sd_images)
+                channel = channels[RoiEditor.channel_index(channels, '-' + key[1])]
+                self.ring_cache[key] = ring_contrast(self.input_polys, self.sd_images[channel])
+            except Exception as e:
+                QtWidgets.QApplication.restoreOverrideCursor()
+                QtWidgets.QMessageBox.warning(self, 'Ring filter', f'Could not compute the ring contrast: {e}')
+                self.ring.setValue(0)
+                return None
+            QtWidgets.QApplication.restoreOverrideCursor()
+        return self.ring_cache[key]
 
     def color_input(self):
         pens = {True: make_pen(COLORS['included']), False: make_pen(COLORS['excluded'])}
@@ -533,7 +596,7 @@ class RoiEditorWindow(QtWidgets.QMainWindow):
             inside = [i for i, poly in enumerate(self.input_polys)
                       if self.included[i] and lasso.containsPoint(QtCore.QPointF(*centroid(poly)),
                                                                   QtCore.Qt.OddEvenFill)]
-            # only the lassoed ROIs stay selected, until a size slider is moved
+            # only the lassoed ROIs stay selected, until a slider is moved
             self.included[:] = False
             self.included[inside] = True
             self.color_input()

@@ -21,11 +21,9 @@ class SIMAConfig:
     iPC_R: bool = True
     PC_R: bool = True
     STICA_R: bool = True
-    DN_G: bool = False  # dark nuclei (alternative to iPC)
-    DN_R: bool = False
     Start: int = 0  # first frame to include.
     Stop: str | int = 'end'  # last frame to include (or anything that doesn't convert to an int to use all frames)
-    Diameter: float = 20  # cell diameter (px) for PC, iPC and DN
+    Diameter: float = 20  # cell diameter (px) for PC and iPC
     MinSize: float = 100  # PC and iPC: regions smaller than this (px) are not cut further
     MaxSize: float = 200  # PC and iPC: regions larger than this (px) are always cut
     Workers: int = 8  # processes for the normalized cuts of PC and iPC
@@ -152,10 +150,11 @@ class RoiEditor(object):
         coords[:, 1] = numpy.minimum(coords[:, 1], image_shape[0] - 1)
         return coords
 
-    def make_stack(self, chunk_n=100, chunk_size=50, config=None, exclude_opto=True, log=None):
+    def make_stack(self, chunk_n=100, chunk_size=50, config=None, exclude_opto=True, log=None, save_preview=True):
         '''
         Averages of chunk_size consecutive frames at chunk_n random positions (in increasing order), for ROI detection.
-        Saves a preview of the max of the averages (and their kurtosis with 1 channel) as _avgmax.tif.
+        Saves the SD of the averages of each channel as _avgsd_<channel>.npy (full image size, NaN at the trimmed edge),
+        and, with save_preview, a preview of the max of the averages (and their kurtosis with 1 channel) as _avgmax.tif.
         :param config: optional 'Start' and 'Stop' frame
         :return: (chunk_n, rows - 2, cols - 2, n_channels) array with the dtype of the movie (1 px edge trimmed)
         '''
@@ -200,9 +199,15 @@ class RoiEditor(object):
             for chi, chn in enumerate(im.channels):
                 d[chunk, ..., chi] = im.imdat.get_channel(chn)[chunkslice, y0:-y1, x0:-x1].mean(axis=0)
 
+        for chi, chn in enumerate(im.channels):
+            sd = numpy.full(imshape[1:3], numpy.nan, dtype='float32')
+            sd[y0:-y1, x0:-x1] = d[..., chi].std(axis=0)
+            numpy.save(self.sd_file(chn), sd)
         # put noise on saturated pixels to prevent CA1PC from crashing
         saturated = numpy.where(d == maxint)
         d[saturated] = maxint - numpy.random.random(saturated[0].size) * 16
+        if not save_preview:
+            return d
         # save a picture of the averaged stuff in mIP
         nicepic = numpy.zeros((imshape[1], imshape[2], 3), dtype='uint8')
         lut = [2, 1, 0]
@@ -221,20 +226,41 @@ class RoiEditor(object):
         lprint(self, prefix, 'avgmax.tif saved', logger=log)
         return d
 
+    def sd_file(self, channel):
+        return self.opPath / f'{self.prefix}_avgsd_{channel}.npy'
+
+    def sd_images(self, log=None):
+        '''SD of the averaged frames per channel name, as saved by make_stack (made now if missing).'''
+        channels = self.img.image.channels
+        if not all(self.sd_file(ch).exists() for ch in channels):
+            self.make_stack(log=log, save_preview=False)
+        return {ch: numpy.load(self.sd_file(ch)) for ch in channels}
+
+    @staticmethod
+    def channel_index(channels, item):
+        '''Index of the channel an approach (e.g. 'iPC-R') runs on: -R is Ch1, -G is Ch2, otherwise the first.'''
+        ch = 0
+        if item.endswith('-R'):
+            if 'Ch1' in channels:
+                ch = channels.index('Ch1')
+            else:
+                ch = 1
+        if item.endswith('-G') and 'Ch2' in channels:
+            ch = channels.index('Ch2')
+        return ch
+
     TRIM = (1, 1, 1, 1)  # x0, x1, y0, y1: edge pixels left out of the detection
 
     def autodetect(self, chunk_n=100, chunk_size=50, approach=('iPC', 'PC', 'IN'), config=None, exclude_opto=True,
                    log=None, stack=None):
         '''
         Detect ROIs and save each approach's set as <prefix>_saved_roi_<tag>.npy.
-        :param approach: list of 'PC', 'iPC', 'STICA' (or 'IN'), 'DN', each optionally with -G or -R for the channel
-            PC: CA1PC on the inverted stack; iPC: CA1PC on the stack (dark nuclei); STICA: on the inverted stack;
-            DN: dark nuclei (Segmentation.dark_nuclei).
+        :param approach: list of 'PC', 'iPC', 'STICA' (or 'IN'), each optionally with -G or -R for the channel
+            PC: CA1PC on the inverted stack; iPC: CA1PC on the stack (dark nuclei); STICA: on the inverted stack.
         :param config: Diameter, MinSize, MaxSize (PC, iPC), comps, mu (STICA), Start, Stop (frames), Workers
         :param stack: the output of make_stack, if already made
         '''
         from Proc2P.Analysis.Segmentation.ca1pc import plane_ca1pc
-        from Proc2P.Analysis.Segmentation.dark_nuclei import dark_nuclei
         from Proc2P.Analysis.Segmentation.opca import stack_opca
         from Proc2P.Analysis.Segmentation.stica import stica
 
@@ -259,15 +285,7 @@ class RoiEditor(object):
             return opca_cache[key]
 
         for item in approach:
-            # find index of channel
-            ch = 0
-            if item.endswith('-R'):
-                if 'Ch1' in im.channels:
-                    ch = im.channels.index('Ch1')
-                else:
-                    ch = 1
-            if item.endswith('-G') and 'Ch2' in im.channels:
-                ch = im.channels.index('Ch2')
+            ch = self.channel_index(im.channels, item)
             kind = item.split('-')[0]
             # default params if not specified
             pnames = ('Diameter', 'MinSize', 'MaxSize')
@@ -304,11 +322,6 @@ class RoiEditor(object):
                 polys = stica(get_stack(ch, True), mu=float(config['mu']), components=comps,
                               opca=get_opca(ch, True, comps))
                 lprint(self, self.saveauto(polys, item, x0, y0, filter=50 * 50), logger=log)
-            elif kind == 'DN':
-                itemtag = item + str(config['Diameter'])
-                lprint(self, item, 'Diameter', config['Diameter'], logger=log)
-                polys = dark_nuclei(get_stack(ch, False), diameter=float(config['Diameter']))
-                lprint(self, self.saveauto(polys, itemtag, x0, y0), logger=log)
             else:
                 lprint(self, 'Unknown approach', item, logger=log)
 
