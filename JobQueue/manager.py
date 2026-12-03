@@ -27,6 +27,7 @@ from JobQueue.common import (JOB_TYPES, RUNNER_LOST_S, ASSIGN_TIMEOUT_S, MANAGER
 ACTIVE = ('assigned', 'running')
 FINISHED = ('done', 'failed')
 N_RECENT = 50
+ERRORS_SHOWN_S = 24 * 3600  # the dashboard shows the errors of jobs that finished within this time
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS jobs (
@@ -301,8 +302,8 @@ class Manager:
             running = self.db.execute(f"SELECT * FROM jobs WHERE status IN {ACTIVE} ORDER BY created").fetchall()
             done = self.db.execute("SELECT * FROM jobs WHERE status='done' ORDER BY finished DESC LIMIT ?",
                                    (N_RECENT,)).fetchall()
-            failed = self.db.execute("SELECT * FROM jobs WHERE status='failed' ORDER BY finished DESC LIMIT ?",
-                                     (N_RECENT,)).fetchall()
+            failed = self.db.execute("SELECT * FROM jobs WHERE status='failed' AND finished >= ? "
+                                     "ORDER BY finished DESC LIMIT ?", (now - ERRORS_SHOWN_S, N_RECENT)).fetchall()
             return {'now': now, 'uptime': now - self.started, 'workers': workers, 'queue': queue,
                     'no_runner': sorted(set(waiting_users)),
                     'running': [self._job_summary(r) for r in running],

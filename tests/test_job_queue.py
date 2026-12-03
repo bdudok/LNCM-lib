@@ -92,6 +92,17 @@ def test_jobs_of_lost_runner_fail(tmp_path, monkeypatch):
     assert status['status'] == 'failed'
 
 
+def test_dashboard_shows_only_recent_errors(tmp_path, monkeypatch):
+    m = Manager(tmp_path / 'jobs.sqlite')
+    m.submit(job('ann'))
+    job_id = sync(m, 'ann')['assign'][0]['job_id']
+    sync(m, 'ann', started=[job_id], finished=[{'job_id': job_id, 'ok': False, 'error': 'boom', 'worker': 'w'}])
+    assert [j['job_id'] for j in m.status()['failed']] == [job_id]
+    later = time.time() + 25 * 3600
+    monkeypatch.setattr(time, 'time', lambda: later)
+    assert m.status()['failed'] == []
+
+
 def test_end_to_end_with_runner_process(tmp_path, monkeypatch):
     '''Manager in this process, a real runner started by the client, TEST jobs that succeed and fail.'''
     api, dash = free_port(), free_port()

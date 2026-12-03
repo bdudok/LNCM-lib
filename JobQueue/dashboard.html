@@ -29,6 +29,7 @@
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; min-width: 0; }
   section.wide { grid-column: 1 / -1; }
   .scroll { overflow-x: auto; }
+  .errors { max-height: 40vh; overflow-y: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
   th { color: var(--muted); font-weight: 500; }
@@ -69,8 +70,8 @@
       <div class="scroll" id="running"></div>
     </section>
     <section class="wide">
-      <h2>Errors</h2>
-      <div id="failed"></div>
+      <h2>Errors (last 24 h)</h2>
+      <div class="errors" id="failed"></div>
     </section>
     <section class="wide">
       <h2>Recently completed</h2>
