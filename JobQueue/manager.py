@@ -310,6 +310,24 @@ class Manager:
                     'done': [self._job_summary(r) for r in done],
                     'failed': [self._job_summary(r) for r in failed]}
 
+    def failed(self, query: dict) -> list:
+        '''Failed jobs, newest first, including those the dashboard no longer shows.
+        query (strings, all optional): job_type, label (substring), days (finished within), limit (default 100)'''
+        sql, args = "SELECT * FROM jobs WHERE status='failed'", []
+        if 'job_type' in query:
+            sql += ' AND job_type=?'
+            args.append(query['job_type'])
+        if 'label' in query:
+            sql += ' AND label LIKE ?'
+            args.append(f"%{query['label']}%")
+        if 'days' in query:
+            sql += ' AND finished >= ?'
+            args.append(time.time() - float(query['days']) * 86400)
+        sql += ' ORDER BY finished DESC LIMIT ?'
+        args.append(int(query.get('limit', 100)))
+        with self.lock:
+            return [self._job_summary(r) for r in self.db.execute(sql, args).fetchall()]
+
     def _label(self, job_id):
         if job_id is None:
             return None
@@ -373,11 +391,19 @@ def make_dashboard_handler(manager: Manager):
             self.wfile.write(body)
 
         def do_GET(self):
-            path = urlparse(self.path).path
+            url = urlparse(self.path)
+            path = url.path
             if path == '/':
                 self._send(page, 'text/html; charset=utf-8')
             elif path == '/api/status':
                 self._send(json.dumps(manager.status()).encode(), 'application/json')
+            elif path == '/api/failed':
+                try:
+                    failed = manager.failed({k: v[0] for k, v in parse_qs(url.query).items()})
+                except ValueError as e:
+                    self.send_error(400, str(e))
+                    return
+                self._send(json.dumps(failed).encode(), 'application/json')
             else:
                 self.send_error(404)
 

@@ -58,7 +58,7 @@ After pulling changes to `JobQueue` or `envs/site_config.json`, or editing `envs
 from JobQueue.client import submit
 job_id = submit('GEVIReg', (processed_path, prefix, RegConfig()), label=prefix)
 ```
-Job data may contain str, numbers, bool, None, lists, tuples, dicts with str keys, `Path`, dataclasses and Enums. The script can exit after queueing. Results and errors are on the dashboard; `QueueClient().job_status([job_id])` returns them.
+Job data may contain str, numbers, bool, None, lists, tuples, dicts with str keys, `Path`, dataclasses and Enums. The script can exit after queueing. Results and errors are on the dashboard; `QueueClient().job_status([job_id])` returns them. The dashboard shows errors of the last 24 h; `http://<server>:8766/api/failed` returns older ones as JSON, newest first (optional query: `job_type`, `label` (part of it), `days`, `limit` (default 100)), e.g. `/api/failed?job_type=MotionCorrect&days=7`.
 
 ## Add a job type
 1. Write a function (in `handlers.py`, or in its own module like `Video.MotionEnergy.run_job`) that takes the job data and returns a result message. Import the heavy modules inside the function.

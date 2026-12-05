@@ -101,6 +101,9 @@ def test_dashboard_shows_only_recent_errors(tmp_path, monkeypatch):
     later = time.time() + 25 * 3600
     monkeypatch.setattr(time, 'time', lambda: later)
     assert m.status()['failed'] == []
+    assert [j['job_id'] for j in m.failed({})] == [job_id]
+    assert m.failed({'days': '1'}) == []
+    assert m.failed({'job_type': 'MotionCorrect'}) == []
 
 
 def test_end_to_end_with_runner_process(tmp_path, monkeypatch):
@@ -129,6 +132,7 @@ def test_end_to_end_with_runner_process(tmp_path, monkeypatch):
         assert by_label['bad job']['status'] == 'failed' and 'TEST job failed on request' in by_label['bad job']['error']
         assert client.job_status([ok_id])[0]['status'] == 'done'
         status = common.call('/api/status', port=dash)
+        assert [j['label'] for j in common.call('/api/failed?label=bad', port=dash)] == ['bad job']
         assert {w['job_type'] for w in status['workers']} == {'TEST'}
     finally:
         for r in list(m.runners.values()):
