@@ -19,4 +19,5 @@ video_dir = None  # folder of the vEEG recordings; None: each EDF's folder with 
 recorded_after = datetime.datetime(2026, 10, 9)
 
 if __name__ == '__main__':
-    watch(eeg_dirs=eeg_dirs, video_dir=video_dir, recorded_after=recorded_after, interval_min=60)
+    watch(eeg_dirs=eeg_dirs, video_dir=video_dir, recorded_after=recorded_after, interval_min=60,
+          max_age_days=30)
