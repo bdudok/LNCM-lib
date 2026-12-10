@@ -50,6 +50,32 @@ PRESETS = {
 }
 
 
+VOLTAGE_MIN_FPS = 100  # movies recorded faster than this are voltage imaging (calcium movies are 30-60 Hz)
+
+
+def scan_info(item):
+    '''
+    Frame rate (Hz) and lines per frame of a session, from the session-level settings at the top of its Bruker XML.
+    Reads only that part of the file. Returns None if the XML can't be read.
+    :param item: the session's Baserow row (Raw.Path, Image.ID)
+    '''
+    fn = os.path.join(item['Raw.Path'], item['Image.ID'], item['Image.ID'] + '.xml')
+    values = {}
+    try:
+        with open(fn, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                if '</PVStateShard>' in line:
+                    break
+                for key in ('framePeriod', 'linesPerFrame'):
+                    if f'key="{key}"' in line:
+                        values[key] = float(line.split('value="')[1].split('"')[0])
+    except (OSError, IndexError, ValueError):
+        return None
+    if 'framePeriod' not in values:
+        return None
+    return 1 / values['framePeriod'], values.get('linesPerFrame')
+
+
 def lab_settings(preset='Calcium', mc_only=True, registration=None):
     '''
     The settings that differ from the suite2p defaults. Doesn't need suite2p; with_defaults adds the rest.

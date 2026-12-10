@@ -280,6 +280,8 @@ class MotionCorrectGUI(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, 'Parameters', str(e))
             return
         switches = {name: box.isChecked() for name, box in self.switches.items() if name != 'mc_only'}
+        if settings['registration']['nonrigid'] and not switches['pre_only'] and not self.confirm_fast_movies(rows):
+            return
         steps = 'pre-processing only' if switches['pre_only'] else 'pre-processing and motion correction'
         warn = '\nThe previous motion corrected movies and traces will be deleted.' \
             if switches['overwrite_previous'] and not switches['pre_only'] else ''
@@ -296,6 +298,31 @@ class MotionCorrectGUI(QtWidgets.QMainWindow):
         for prefix in jobs.values():
             self.status[prefix] = 'queued'
         self.show_status()
+
+    def confirm_fast_movies(self, rows):
+        '''Asks before queueing voltage imaging movies (high frame rate) with nonrigid registration. Returns True to
+        queue.'''
+        fast = []
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        try:
+            for _, item in self.sessions.iloc[rows].iterrows():
+                info = MotionCorrect.scan_info(item)
+                if info is not None and info[0] > MotionCorrect.VOLTAGE_MIN_FPS:
+                    lines = '?' if info[1] is None else f'{info[1]:.0f}'
+                    fast.append(f'{item["Image.ID"][:-4]}: {info[0]:.0f} Hz, {lines} lines')
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        if not fast:
+            return True
+        shown = fast if len(fast) <= 15 else fast[:15] + [f'... and {len(fast) - 15} more']
+        answer = QtWidgets.QMessageBox.warning(
+            self, 'Voltage imaging?',
+            f'{len(fast)} of the selected sessions were recorded faster than {MotionCorrect.VOLTAGE_MIN_FPS} Hz, '
+            f'which is voltage imaging:\n\n' + '\n'.join(shown) +
+            '\n\nThe parameters are set for calcium imaging (nonrigid). For voltage imaging, click the Voltage '
+            'preset and queue these sessions again.\n\nQueue anyway with the current parameters?',
+            QtWidgets.QMessageBox.Yes | QtWidgets.QMessageBox.No, QtWidgets.QMessageBox.No)
+        return answer == QtWidgets.QMessageBox.Yes
 
     def update_status(self):
         if not self.jobs:

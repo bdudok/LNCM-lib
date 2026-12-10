@@ -89,3 +89,18 @@ def test_existing_registered_movie_fails_before_suite2p(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError, match='already motion corrected.*overwrite_previous'):
         MotionCorrect.process_session({}, item, pre_only=False, overwrite_previous=False, overwrite_preproc=False,
                                       ref_ch='Ch2', fast_disk=str(tmp_path / 'scratch'))
+
+
+def test_scan_info_reads_the_xml_header(tmp_path):
+    from Proc2P.Bruker import MotionCorrect
+    folder = tmp_path / 'm_2026-01-01_x_001-000'
+    folder.mkdir()
+    (folder / 'm_2026-01-01_x_001-000.xml').write_text(
+        '<PVScan>\n  <PVStateShard>\n    <PVStateValue key="framePeriod" value="0.003409506" />\n'
+        '    <PVStateValue key="linesPerFrame" value="48" />\n  </PVStateShard>\n'
+        '  <Sequence><Frame><PVStateShard><PVStateValue key="framePeriod" value="0.1" />'
+        '</PVStateShard></Frame></Sequence>\n</PVScan>\n')
+    item = {'Raw.Path': str(tmp_path), 'Image.ID': 'm_2026-01-01_x_001-000'}
+    fps, lines = MotionCorrect.scan_info(item)
+    assert round(fps) == 293 and lines == 48
+    assert MotionCorrect.scan_info({**item, 'Image.ID': 'missing-000'}) is None
