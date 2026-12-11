@@ -627,7 +627,6 @@ class ImagingSession(object):
         param = self.getparam(param)
         self.mi = numpy.zeros(self.ca.cells)
         self.mi_z = numpy.zeros(self.ca.cells)
-        explicit_selection = False
         if type(selection) is str:
             if selection == 'all':
                 wh = range(8, self.ca.frames)
@@ -637,22 +636,18 @@ class ImagingSession(object):
                 wh = numpy.where(self.pos.movement == 0)[0][8:-8]
         elif hasattr(selection, '__iter__'):
             wh = selection
-            explicit_selection = True
-        x = self.pos.relpos[wh]
+        wh = numpy.asarray(wh)
+        if wh.dtype == bool:
+            wh = numpy.where(wh)[0]
         self.statistical_is_placecell = numpy.zeros(self.ca.cells, dtype='bool')
         for c in range(self.ca.cells):
-            # skip nan cells if sel is movement
-            if numpy.any(numpy.isnan(param[c])):
-                if selection == 'movement' or explicit_selection:
-                    self.mi[c] = numpy.nan
-                    self.mi_z[c] = numpy.nan
-                    continue
-                else:
-                    nwh = wh[numpy.where(numpy.logical_not(numpy.isnan(param[c][wh])))]
-                    nx = self.pos.relpos[nwh]
-            else:
-                nwh = wh
-                nx = x
+            # drop the nan frames (start of the recording, opto), skip cells with only nan
+            nwh = wh[numpy.logical_not(numpy.isnan(param[c][wh]))]
+            if not len(nwh):
+                self.mi[c] = numpy.nan
+                self.mi_z[c] = numpy.nan
+                continue
+            nx = self.pos.relpos[nwh]
             y = param[c, nwh]
             if numpy.count_nonzero(y) > bins:
                 if any(y > 1):
