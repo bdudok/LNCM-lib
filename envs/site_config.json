@@ -14,7 +14,8 @@
   ],
   "alt_raw_paths": [
     "E:/ExtDrives/LNCM2/_RawData/",
-    "E:/ExtDrives/LNCM6/_RawData/"
+    "E:/ExtDrives/LNCM6/_RawData/",
+    "E:/ExtDrives/LNCM10/_RawData/"
   ],
   "ledcal": 230,
   "scratch_disk": "E:/tmp/",
