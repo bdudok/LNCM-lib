@@ -192,6 +192,20 @@ def read_excel(*args, keep_index=False, **kwargs):
     return df.reset_index(drop=drop_index)
 
 
+def fill_gaps(trace):
+    '''
+    Copy of a trace with the NaN samples after the first valid sample linearly interpolated, as input for filters that
+    can't handle NaN. NaNs at the start are kept, NaNs at the end get the last valid value.
+    '''
+    y = numpy.array(trace, dtype='float64')
+    valid = numpy.where(~numpy.isnan(y))[0]
+    if len(valid):
+        gaps = numpy.where(numpy.isnan(y))[0]
+        gaps = gaps[gaps > valid[0]]
+        y[gaps] = numpy.interp(gaps, valid, y[valid])
+    return y
+
+
 def ewma(trace, period=15):
     return numpy.array(pandas.DataFrame(numpy.nan_to_num(trace)).ewm(span=period).mean()[0])
 

@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 from matplotlib import pyplot as plt
 from scipy import stats
-from Proc2P.utils import norm, ewma
+from Proc2P.utils import norm, ewma, fill_gaps
 from PlotTools import strip_ax
 from PlotTools.MyColorLib import get_color
 from matplotlib.patches import Polygon
@@ -396,7 +396,7 @@ class Spatial:
         assert cache_tag in self.cache, f'Averages are not pulled for {cache_tag}'
         x = self.pos
         cell_index = list(self.cells).index(c)
-        y = norm(gaussian_filter(self.session.ca.smtr[c], int(self.session.fps + 1)))
+        y = norm(gaussian_filter(fill_gaps(self.session.ca.smtr[c]), int(self.session.fps + 1)))
         locmean = self.cache[cache_tag][cell_index]
         loc = numpy.argmax(locmean) / len(locmean)
         dist = (1-abs(self.cache['rd'][cell_index])*2)
@@ -524,7 +524,7 @@ class Spatial:
                     current_cluster = numpy.where(clustering.labels_ == rci)[0]
                     t0 = event_t[current_cluster[0]] - clust_w
                     t1 = event_t[current_cluster[-1]] + clust_w
-                    p = ewma(F[c, t0:t1], 5)
+                    p = ewma(fill_gaps(F[c, t0:t1]), 5)
                     filtered_event_t.append(t0 + numpy.argmax(p))
                 event_t = sorted(filtered_event_t)
                 lines = numpy.empty((len(event_t), 2 * w), dtype=numpy.int64)
@@ -634,7 +634,9 @@ class Spatial:
                 d = 1 - a.reldist(bi * binsize, x[wi])
                 weights[wi] = numpy.e ** (1 - 1 / (d ** 2))
             for ci, c in enumerate(incl):
-                rates[bi, ci] = numpy.average(a.ca.rel[c, wh], weights=weights)
+                y = a.ca.rel[c, wh]
+                notna = ~numpy.isnan(y)
+                rates[bi, ci] = numpy.average(y[notna], weights=weights[notna])
         return rates
 
     def decoding_R(self, cell_list=None, frames_list=None, n_bins=25, pf_calc_param='smtr', clf=None, ret_raw=False,
@@ -657,7 +659,8 @@ class Spatial:
 
         # calcium in place cells during running
         if resp_matrix is None:
-            ca = self.session.getparam(pf_calc_param)[cell_list][:, all_frames].transpose()
+            param = self.session.getparam(pf_calc_param)[cell_list]
+            ca = numpy.array([fill_gaps(y) for y in param])[:, all_frames].transpose()
             ca = numpy.nan_to_num(ca)
         else:
             ca = resp_matrix.transpose()

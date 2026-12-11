@@ -7,7 +7,7 @@ import pandas
 import shutil
 from scipy.ndimage import minimum_filter1d
 from Proc2P.Bruker.SyncTools import Sync
-from Proc2P.utils import lprint, gapless, outlier_indices, logger
+from Proc2P.utils import lprint, gapless, outlier_indices, logger, fill_gaps
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 from sklearn.mixture import GaussianMixture
@@ -94,15 +94,22 @@ class CaTrace(object):
         X = self.rel
         if fs is None:
             fs = float(self.version_info['fps'])
-        # each cell's own minimum is subtracted, so a cell's nnd does not depend on the other cells
         if len(X.shape) == 2:
-            X0 = X - numpy.nanmin(X, axis=1, keepdims=True)
-            self.nnd = oasis(numpy.nan_to_num(X0), batch_size=batch, tau=tau, fs=fs)
+            self.nnd = self._deconvolve_channel(X, oasis, batch_size=batch, tau=tau, fs=fs)
         elif len(X.shape) == 3:
             self.nnd = numpy.zeros(X.shape)
             for ch in range(X.shape[2]):
-                X0 = X[..., ch] - numpy.nanmin(X[..., ch], axis=1, keepdims=True)
-                self.nnd[..., ch] = oasis(numpy.nan_to_num(X0), batch_size=batch, tau=tau, fs=fs)
+                self.nnd[..., ch] = self._deconvolve_channel(X[..., ch], oasis, batch_size=batch, tau=tau, fs=fs)
+
+    @staticmethod
+    def _deconvolve_channel(X, oasis, **kwargs):
+        '''X: cells x frames. Masked frames (e.g. opto) are interpolated for the deconvolution, and NaN in the output'''
+        # each cell's own minimum is subtracted, so a cell's nnd does not depend on the other cells
+        X0 = X - numpy.nanmin(X, axis=1, keepdims=True)
+        filled = numpy.array([fill_gaps(x) for x in X0])
+        nnd = oasis(numpy.nan_to_num(filled), **kwargs)
+        nnd[numpy.isnan(X0) & ~numpy.isnan(filled)] = numpy.nan
+        return nnd
 
     def open_raw(self, trace=None, trunc=None):
         # init containers and pool
@@ -197,7 +204,7 @@ class CaTrace(object):
         os.mkdir(self.pf)
         for key in self.keys:
             numpy.save(self.pf / f'{key}.npy', self.__getattribute__(key))
-        self.version_info = {'v': '14', 'startup_masked_s': str(STARTUP_S),
+        self.version_info = {'v': '15', 'startup_masked_s': str(STARTUP_S),
                              'bsltype': self.bsltype, 'sz_mode': str(self.ignore_saturation),
                              'channel': str(self.ch),
                              'fps': f'{round(self.fps, 1)}',
@@ -325,16 +332,10 @@ class Worker(Process):
             smtr = numpy.empty(frames)
             trim = min(20, int(frames / 50))
             data[0] = data[1:3].mean()  # modify first sample to make cells with zero value in first frame look OK.
-            # fix outliers in trace:
+            # mask the bad (opto) and outlier frames. Until v14, single frames got the mean of their neighbors instead
             this_is_nancell = False
-            nan_samples = []
-            ol_set = set(ol_index)
-            for t in ol_index:
-                if any([t == 0, t - 1 in ol_set, t + 1 in ol_set, t == frames - 1]):
-                    data[t] = numpy.nan
-                    nan_samples.append(t)
-                else:
-                    data[t] = (data[t - 1] + data[t + 1]) / 2
+            nan_samples = numpy.unique(numpy.array(ol_index, dtype='int'))
+            data[nan_samples] = numpy.nan
             # smw: nanmean of data in a window of t1 frames around each frame, from cumulative sums (all nan: nan)
             ts = numpy.arange(frames)
             ti0 = numpy.maximum(0, (ts - t1 * 0.5).astype(int))
@@ -419,9 +420,10 @@ class Worker(Process):
                 # additional iteration for more accurate noise levels
                 ntr = numpy.nan_to_num(rel / numpy.nanstd(rel[numpy.where(ntr < 2)]))
                 ntr[:startup] = numpy.nan
-                # ewma. starts 1 s after the masked start, so its first values are not unsmoothed noise
-                smtr = numpy.array(pandas.DataFrame(ntr).ewm(int(fps), min_periods=int(fps)).mean()[0])
                 ntr[nan_samples] = numpy.nan
+                # ewma. starts 1 s after the masked start, so its first values are not unsmoothed noise. Skips the nan frames
+                smtr = numpy.array(pandas.DataFrame(ntr).ewm(int(fps), min_periods=int(fps)).mean()[0])
+                smtr[nan_samples] = numpy.nan
 
             result = {'trace': data, 'bsl': bsl, 'rel': rel, 'ntr': ntr, 'smtr': smtr}
             self.res_queue.put((c, result))

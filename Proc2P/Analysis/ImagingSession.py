@@ -16,7 +16,7 @@ from Proc2P.Bruker.LoadEphys import Ephys
 from Proc2P.Bruker.LoadRegistered import GEVIRegStatus, GEVIREG_FIXED_VERSION
 from Proc2P.Analysis.PullSignals import logged_pull_source
 from LFP import Filter
-from Proc2P.utils import gapless, startstop, lprint, read_excel, ewma
+from Proc2P.utils import gapless, startstop, lprint, read_excel, ewma, fill_gaps
 from PlotTools import strip_ax
 from Proc2P.Analysis.Ripples import Ripples
 from Video import MotionEnergy
@@ -418,12 +418,12 @@ class ImagingSession(object):
         if not self.dualch:
             data = numpy.empty((self.ca.cells, self.ca.frames))
             for c in range(self.ca.cells):
-                data[c, :] = ewma(self.ca.ntr[c], period)
+                data[c, :] = ewma(fill_gaps(self.ca.ntr[c]), period)
         else:
             data = numpy.empty((self.ca.cells, self.ca.frames, 2))
             for ch in range(2):
                 for c in range(self.ca.cells):
-                    data[c, :, ch] = ewma(self.ca.ntr[c, :, ch], period)
+                    data[c, :, ch] = ewma(fill_gaps(self.ca.ntr[c, :, ch]), period)
         return data
     def map_spiketimes(self):
         '''
