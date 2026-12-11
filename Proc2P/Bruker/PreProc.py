@@ -19,7 +19,7 @@ class PreProc:
     __name__ = 'PreProc'
 
     def __init__(self, dpath, procpath, prefix, btag='000', rsync_channel=0, led_channel=1,
-                 debug=False, overwrite=False, db_entry=None):
+                 debug=False, overwrite=False, db_entry=None, estim_channel=4):
         self.dpath = Path(dpath) / f'{prefix}-{btag}'  # raw data
         self.procpath = Path(procpath) / prefix  # output processed data
         self.prefix = prefix  # recorder prefix tag
@@ -32,8 +32,11 @@ class PreProc:
         self.rsync_channel = rsync_channel
         self.reserved_channels = 2 #ignore voltage from first x channels
         self.lfp_channels = []
+        self.estim_channel = estim_channel  # trigger output of the electrical stimulator, only used in e-stim sessions
+        self.has_estim = is_estim(db_entry)
 
-        self.md_keys = ['led_channel', 'rsync_channel', 'lfp_channels', 'btag', 'dpath', 'channelnames']
+        self.md_keys = ['led_channel', 'rsync_channel', 'lfp_channels', 'btag', 'dpath', 'channelnames',
+                        'has_estim']
 
         if not os.path.exists(self.procpath):
             os.mkdir(self.procpath)
@@ -246,7 +249,12 @@ class PreProc:
             pos = numpy.where(numpy.convolve(bintrace, [1, -1]) == 1)[0] #rising edges
             stimframes = None
             if len(pos):
-                badframes = led_frames(bintrace, self.frametimes, self.capture_time, self.fs)
+                if self.has_estim:
+                    # no light and no PMT gating: the stim events are kept, but no frame is masked
+                    badframes = []
+                    self.check_estim_output(pos)
+                else:
+                    badframes = led_frames(bintrace, self.frametimes, self.capture_time, self.fs)
                 if self.has_opto:
                     #case: using analog modulation with MarkPoints, find rising edges as stim starts
                     stimframes = first_affected_frame(pos / self.fs, self.frametimes, self.capture_time)
@@ -277,7 +285,7 @@ class PreProc:
                     if nstims:
                         self.has_opto = True
                         self.opto_config = f'{round(numpy.nanmean(durations))} ms, {round(numpy.nanmean(intensities) * 100)} %'
-                        self.opto_name = 'ExternalDevice'
+                        self.opto_name = 'ElectricalStim' if self.has_estim else 'ExternalDevice'
                         self.found_output.append('Opto')
                         incl_stims = numpy.array([i for i, x in enumerate(stimframes) if 0 < x < self.n_frames])
                         if len(incl_stims):
@@ -309,12 +317,32 @@ class PreProc:
         ##append metadata attribs
         self.md_keys.append('fs')
 
+    def check_estim_output(self, ttl_pos, window=0.01, threshold=1.0):
+        '''
+        Compare the trigger output of the electrical stimulator with the TTLs sent to it, and log the result.
+        :param ttl_pos: TTL onsets (samples)
+        :param window: the output pulse is expected within this time of the TTL (s)
+        :param threshold: V
+        '''
+        key = f' Input {self.estim_channel}'
+        if key not in self.vdat:
+            self.lprint(self, f'E-stim: Input {self.estim_channel} (stimulator trigger output) is not recorded')
+            return
+        output = self.vdat[key].values > threshold
+        n = sum(bool(output[p:p + int(window * self.fs)].any()) for p in ttl_pos)
+        message = f'E-stim: stimulator trigger output found for {n} of {len(ttl_pos)} TTLs'
+        if n < len(ttl_pos):
+            message = 'WARNING ' + message
+        self.lprint(self, message)
+
     def convert_ephys(self):
         #get list of available LFP channels
         all_channels = [str(x.split(' ')[-1]) for x in self.vdat.keys() if 'Time' not in x]
         for x in all_channels:
             try:
                 ch_n = int(x)
+                if self.has_estim and ch_n == self.estim_channel:
+                    continue
                 if not ch_n < self.reserved_channels:
                     self.lfp_channels.append(x)
             except Exception:
@@ -484,6 +512,19 @@ class PreProc:
     def load_metadata(self):
         for key, value in self.si.info.items():
             self.__setattr__(key, value)
+
+
+def is_estim(db_entry):
+    '''
+    Electrical stimulation sessions are recorded with the PMT gating disabled in the stimulator config ('electrical' in
+    the Recorder), which is never used for photostimulation.
+    :param db_entry: Baserow entry of the session, or None
+    :return: bool. False without a Baserow entry or stim config
+    '''
+    config_json = None if db_entry is None else db_entry.get('Stim.Config')
+    if not isinstance(config_json, str) or not config_json:
+        return False
+    return str(json.loads(config_json).get('g', True)).lower() == 'false'
 
 
 GATE_MARGIN = 0.001  # s, the stimulator keeps the PMT gated this long after the LED turns off
