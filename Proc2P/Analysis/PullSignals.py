@@ -92,6 +92,9 @@ def pull_signals(path, prefix, tag=None, ch='All', snr_weighted=False, enable_al
         if enable_alt_path: #check if the raw data exists. this can be moved if the session is archived
             if not len(im.imdat.input_files):
                 im.imdat.find_alt_path() #load it from backup location
+        if not len(im.imdat.input_files):
+            where = 'the session folder or alt_processed_paths' if enable_alt_path else 'the session folder'
+            raise FileNotFoundError(f'{prefix}: no registered movie ({use_movie.name}) in {where}')
         print(im.imdat.input_files)
         channelnames = im.channels
         nframes = im.nframes
