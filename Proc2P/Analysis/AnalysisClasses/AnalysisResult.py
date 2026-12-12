@@ -33,7 +33,7 @@ SHARED_NWB_ENV = 'LNCM_SHARED_NWB'  # as use_nwb: run on the shared files in thi
 RERUN_FOLDER = 'rerun'  # a shared result rerun with use_nwb is saved in <result>/rerun/Results/<identifier>
 PUBLICATION_MANIFEST = 'publication.json'  # in the folder above the shared results (Publication)
 SESSION_LOG_KEYS = ('tag', 'ch', 'lfp_ch', 'ripple_tag', 'spiketag')  # ImagingSession arguments logged by session()
-REPORT_MAX_ROWS = 50  # rows of a data table shown in the report; the file has all rows
+REPORT_MAX_ROWS = 5  # rows of a data table shown in the report; the file has all rows
 REPORT_MAX_CHARS = 80  # characters of a text cell shown in the report tables (e.g. the cell lists of the DataSet)
 
 REPORT_STYLE = '''
