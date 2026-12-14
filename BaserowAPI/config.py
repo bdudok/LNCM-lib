@@ -1,4 +1,7 @@
 import os
+import socket
+
+from envs.site_config import CONFIG
 
 try:
     from BaserowAPI.LG_API_token import baserow_token, baserow_logger_token
@@ -41,18 +44,21 @@ select_fields = ( #fields that can't be copied json to json when duplicating ent
     'Drug',
 )
 
+on_server = socket.gethostname().lower() == CONFIG.job_queue['server'].lower()
+baserow_url = CONFIG.baserow['url_on_server' if on_server else 'url']
+
 config = {
-    "http": "http://10.18.4.112:5001",
+    "http": baserow_url,
     "api_token": baserow_token,
     "logger_token": baserow_logger_token,
     "surgery_token": baserow_surgery_token,
     "surgery_field": "FirstSurgeryDate",  # date field of the mice table
     "task_token": baserow_task_token,
     "lg_token": lg_token,
-    "session_url": "http://10.18.4.112:5001/api/database/rows/table/490/?user_field_names=true",
-    "mice_url": "http://10.18.4.112:5001/api/database/rows/table/492/?user_field_names=true",
-    "log_url": "http://10.18.4.112:5001/api/database/rows/table/540/?user_field_names=true",
-    "excl_url": "http://10.18.4.112:5001/api/database/rows/table/545/?user_field_names=true",
+    "session_url": f"{baserow_url}/api/database/rows/table/490/?user_field_names=true",
+    "mice_url": f"{baserow_url}/api/database/rows/table/492/?user_field_names=true",
+    "log_url": f"{baserow_url}/api/database/rows/table/540/?user_field_names=true",
+    "excl_url": f"{baserow_url}/api/database/rows/table/545/?user_field_names=true",
     "FieldID": {
         'Task': 4639,
         'Mouse.ID': 4616,
